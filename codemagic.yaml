@@ -108,6 +108,8 @@ workflows:
           git -C NuvioMobile apply "$PWD/scaffolding/top-shelf-carousel.patch"
           git -C NuvioMobile apply --check "$PWD/scaffolding/trakt-public-client.patch"
           git -C NuvioMobile apply "$PWD/scaffolding/trakt-public-client.patch"
+          git -C NuvioMobile apply --check "$PWD/scaffolding/results-refinement.patch"
+          git -C NuvioMobile apply "$PWD/scaffolding/results-refinement.patch"
           command -v cmake >/dev/null || brew install cmake
           java -version 2>&1 | head -1
           # quickjs-kt expects Xcode output in <cfg>-<sdk>/ (e.g. Debug-appletvos/). The CMake on these Macs
@@ -145,12 +147,12 @@ workflows:
           bash scaffolding/build-quickjs-tvos.sh "$QJS"
       - name: Point the project at our bundle ids
         script: bash scripts/codemagic/prepare.sh
-      - name: Test the public-API AES-GCM (JVM, against javax.crypto)
+      - name: JVM tests before the long compile (public-API AES-GCM, results Year/Sort refinement)
         script: |
           # The GCM rewrite for ITMS-90338 is hand-written crypto: prove it on the JVM before the long
           # tvOS compile. A wrong tag would silently break add-ons that use AES-GCM.
           cd NuvioMobile
-          ./gradlew --no-daemon :shared:jvmTest --tests '*AesGcm*'
+          ./gradlew --no-daemon :shared:jvmTest --tests '*AesGcm*' --tests '*ResultsRefinement*'
       - name: Apply signing
         script: xcode-project use-profiles --project NuvioMobile/iosApp/iosApp.xcodeproj
       - name: Build the tvOS app

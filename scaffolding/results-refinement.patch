@@ -1,0 +1,1913 @@
+diff --git a/iosApp/NuvioTV/Screens/CatalogGridView.swift b/iosApp/NuvioTV/Screens/CatalogGridView.swift
+index 1471363..cc6a70f 100644
+--- a/iosApp/NuvioTV/Screens/CatalogGridView.swift
++++ b/iosApp/NuvioTV/Screens/CatalogGridView.swift
+@@ -17,6 +17,15 @@ struct CatalogGridView: View {
+ 
+     @Environment(\.posterStyle) private var posterStyle
+     @Environment(\.dismiss) private var dismiss
++    /// The Year + Sort pills' focus (Reset hands focus to Year when it goes away).
++    @FocusState private var refineFocus: RefineFocus?
++    @State private var editingCustomYears = false
++    /// The first card, for the one-time initial-focus seed below.
++    @FocusState private var firstCardFocused: Bool
++    /// The seed ran (or its moment passed): a refinement reload or a pop-back never moves focus.
++    @State private var didSeedCardFocus = false
++
++    private enum RefineFocus: Hashable { case year, sort, reset }
+ 
+     private var columns: [GridItem] {
+         [GridItem(
+@@ -31,9 +40,22 @@ struct CatalogGridView: View {
+ 
+             ScrollView(.vertical) {
+                 VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
+-                    Text(route.title)
+-                        .font(Theme.Font.screenTitle)
+-                        .foregroundStyle(Theme.Palette.textPrimary)
++                    HStack(alignment: .center, spacing: Theme.Spacing.lg) {
++                        Text(route.title)
++                            .font(Theme.Font.screenTitle)
++                            .foregroundStyle(Theme.Palette.textPrimary)
++                        Spacer(minLength: Theme.Spacing.lg)
++                        if model.showsRefinement {
++                            ResultsRefinementPills(store: ResultsRefinementStore.shared,
++                                                   focus: $refineFocus,
++                                                   yearFocus: .year,
++                                                   sortFocus: .sort,
++                                                   resetFocus: .reset,
++                                                   onCustomYears: { editingCustomYears = true })
++                        }
++                    }
++                    // Full width: Up from any card of the first row reaches the pills.
++                    .focusSection()
+ 
+                     if model.items.isEmpty {
+                         stateView
+@@ -45,6 +67,7 @@ struct CatalogGridView: View {
+                                 }
+                                 .cardFocusButtonStyle()
+                                 .posterButtonShape()
++                                .modifier(FirstCardFocus(isFirst: index == 0, focused: $firstCardFocused))
+                                 .titleHoldMenu(preview: item)
+                                 .onAppear { model.itemAppeared(at: index) }
+                             }
+@@ -64,6 +87,25 @@ struct CatalogGridView: View {
+         }
+         .onAppear { model.start() }
+         .onDisappear { model.stop() }
++        // Initial focus: the pills sit above the grid, so on open the focus engine lands on Year
++        // before the first page arrives. When the first items arrive, focus still resting there
++        // moves to the first card, once (the same one-time seed as ProfileSelectionView's
++        // `didSeedDefaultFocus`). Up from the first row still reaches the pills (their focus section).
++        .onChange(of: model.items.isEmpty) { _, isEmpty in
++            guard !isEmpty, !didSeedCardFocus else { return }
++            didSeedCardFocus = true
++            guard refineFocus == .year else { return }
++            // Next run-loop turn: the first card has to be laid out before it can take focus.
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
++                guard refineFocus == .year else { return }
++                firstCardFocused = true
++            }
++        }
++        // Apply writes the store; the model's `$choice` subscription reloads from page 1 (or, if
++        // the sheet detached the grid, `load` on its return sees the new request).
++        .sheet(isPresented: $editingCustomYears) {
++            ResultsCustomYearsView(store: ResultsRefinementStore.shared)
++        }
+     }
+ 
+     @ViewBuilder
+@@ -96,3 +138,18 @@ struct CatalogGridView: View {
+         .padding(.vertical, Theme.Spacing.sectionGap)
+     }
+ }
++
++/// Binds only the first card to the grid's initial-focus seed; every other card is untouched, so a
++/// move between cards writes no focus state.
++private struct FirstCardFocus: ViewModifier {
++    let isFirst: Bool
++    let focused: FocusState<Bool>.Binding
++
++    func body(content: Content) -> some View {
++        if isFirst {
++            content.focused(focused)
++        } else {
++            content
++        }
++    }
++}
+diff --git a/iosApp/NuvioTV/Screens/CatalogGridViewModel.swift b/iosApp/NuvioTV/Screens/CatalogGridViewModel.swift
+index 1a047dc..6c09000 100644
+--- a/iosApp/NuvioTV/Screens/CatalogGridViewModel.swift
++++ b/iosApp/NuvioTV/Screens/CatalogGridViewModel.swift
+@@ -36,6 +36,11 @@ final class CatalogGridViewModel: ObservableObject {
+ 
+     private var watcher: FlowWatcher?
+     private let target: any CatalogTarget
++    /// Year + Sort refinement changes (`ResultsRefinementStore`) while the grid is open.
++    private var refinementSink: AnyCancellable?
++
++    /// The Library grid has its own sort and filters; the quick refinement is for catalog results.
++    var showsRefinement: Bool { !(target is CatalogTargetLibrary) }
+ 
+     /// H2 hardening (BUG-47): `FlowWatcher.cancel()` tears down the Kotlin collector's coroutine
+     /// scope, but that cancellation is cooperative — a resume already queued on the main run loop
+@@ -52,6 +57,16 @@ final class CatalogGridViewModel: ObservableObject {
+     func start() {
+         guard watcher == nil else { return }
+         stopped = false
++        // Before `load`: the request carries this profile's refinement (CatalogRepository keys the
++        // request on it, so a refinement changed since the last visit refetches from page 1).
++        ResultsRefinementStore.shared.syncWithActiveProfile()
++        refinementSink = ResultsRefinementStore.shared.$choice
++            .dropFirst()
++            .sink { [weak self] _ in
++                guard let self, !self.stopped else { return }
++                // A new request (the refinement is part of it), so this reloads from page 1.
++                CatalogRepository.shared.load(target: self.target, force: false)
++            }
+         if CatalogGridProbe.enabled { CatalogGridProbe.log("start(target:) \(target)") }
+         watcher = FlowWatcherKt.watch(CatalogRepository.shared.uiState) { [weak self] emitted in
+             guard let self else { return }
+@@ -87,6 +102,8 @@ final class CatalogGridViewModel: ObservableObject {
+         if CatalogGridProbe.enabled { CatalogGridProbe.log("stop()") }
+         watcher?.cancel()
+         watcher = nil
++        refinementSink?.cancel()
++        refinementSink = nil
+         // H1 (BUG-47/UX-13): `clear()` wipes the repository's items + scroll positions along with
+         // cancelling the fetch, which is the full-teardown variant meant for sign-out. A grid pop
+         // only needs the in-flight fetch cancelled — `detach()` does that without disturbing state,
+@@ -97,5 +114,6 @@ final class CatalogGridViewModel: ObservableObject {
+         CatalogRepository.shared.detach()
+     }
+ 
++    // `refinementSink` cancels itself when released.
+     deinit { watcher?.cancel() }
+ }
+diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+index b2ed832..d2a8a6b 100644
+--- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
++++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+@@ -1097,9 +1097,12 @@ final class FolderDetailViewModel: ObservableObject {
+     @Published private(set) var stripRows: [FolderStripRow] = []
+     /// P2 §2.2: no source is still on its first load (`!FolderDetailUiState.isLoading`).
+     @Published private(set) var allSettled = false
+-    /// P2 §2.6: one entry per filter-editable source tab (the Rows page's Edit menu); the Grid page
+-    /// keeps `editableSource`, the selected tab's.
++    /// P2 §2.6: one entry per filter-editable source tab (the Rows page's Edit menu, and the Grid
++    /// page's Edit control on the "All" tab, which lists them); a source tab keeps `editableSource`.
++    /// Built on every emission (not only with `buildsStripState`): the Classic grid's All tab needs it.
+     @Published private(set) var editableSources: [EditableSource] = []
++    /// The selected tab is the "All" tab (its Edit control lists `editableSources`).
++    @Published private(set) var selectedTabIsAll = false
+     /// P2 §2.2: the folder's collection, for the Rows page's stage preview (`HomeRowPreviews.folder`).
+     /// Read at init, refreshed when the repository's folder changes.
+     @Published private(set) var collection: NuvioCollection? = nil
+@@ -1108,6 +1111,8 @@ final class FolderDetailViewModel: ObservableObject {
+     let collectionId: String
+     let folderId: String
+     private var watcher: FlowWatcher?
++    /// Year + Sort refinement changes (`ResultsRefinementStore`) while this page is open.
++    private var refinementSink: AnyCancellable?
+     /// The repository folder `collection` was last refreshed for.
+     private var lastFolder: CollectionFolder?
+     /// Review r1 (B P3-9): the strip state (rows, sources, settled, collection) is built only while
+@@ -1137,6 +1142,12 @@ final class FolderDetailViewModel: ObservableObject {
+ 
+     func start() {
+         guard watcher == nil else { return }
++        // Before `initialize`: the shared holder must carry this profile's refinement for the first
++        // page (and a pop-back with a changed refinement reloads in `initialize` itself).
++        ResultsRefinementStore.shared.syncWithActiveProfile()
++        refinementSink = ResultsRefinementStore.shared.$choice
++            .dropFirst()
++            .sink { _ in FolderDetailRepository.shared.applyRefinement() }
+         watcher = FlowWatcherKt.watch(FolderDetailRepository.shared.uiState) { [weak self] emitted in
+             guard let self, let state = emitted as? FolderDetailUiState else { return }
+             if let folder = state.folder {
+@@ -1155,6 +1166,9 @@ final class FolderDetailViewModel: ObservableObject {
+                 collectionId: self.collectionId,
+                 folderId: self.folderId
+             )
++            let isAll = state.selectedTab?.isAllTab ?? false
++            if isAll != self.selectedTabIsAll { self.selectedTabIsAll = isAll }
++            self.applyEditableSources(state)
+             self.lastState = state
+             if self.buildsStripState { self.applyStripState(state) }
+         }
+@@ -1176,17 +1190,22 @@ final class FolderDetailViewModel: ObservableObject {
+         if rows != stripRows { stripRows = rows }
+         let settled = !state.isLoading
+         if settled != allSettled { allSettled = settled }
++        if let folder = state.folder, folder != lastFolder {
++            lastFolder = folder
++            let fresh = CollectionRepository.shared.getCollection(id: collectionId)
++            if fresh != collection { collection = fresh }
++        }
++    }
++
++    /// One entry per filter-editable source tab, published only when it changes.
++    private func applyEditableSources(_ state: FolderDetailUiState) {
++        if let folder = state.folder, folder.id != folderId { return }
+         let sources = state.tabs.indices.compactMap { index in
+             Self.editableSource(forTabAt: index, in: state, collectionId: collectionId, folderId: folderId)
+         }
+         if sources.map(\.id) != editableSources.map(\.id) || sources.map(\.title) != editableSources.map(\.title) {
+             editableSources = sources
+         }
+-        if let folder = state.folder, folder != lastFolder {
+-            lastFolder = folder
+-            let fresh = CollectionRepository.shared.getCollection(id: collectionId)
+-            if fresh != collection { collection = fresh }
+-        }
+     }
+ 
+     /// P2 §2.3 (the Rows page's Try Again): clear, then load every source again. `reload()` is not
+@@ -1251,6 +1270,8 @@ final class FolderDetailViewModel: ObservableObject {
+     func stop() {
+         watcher?.cancel()
+         watcher = nil
++        refinementSink?.cancel()
++        refinementSink = nil
+         // UX-14: `onDisappear` also fires when a pushed title screen merely COVERS this grid —
+         // `clear()` here meant popping back rebuilt the grid at the top. `detach()` cancels
+         // in-flight loads but keeps the repository's state, so `initialize()`'s same-key
+@@ -1493,6 +1514,14 @@ struct FolderDetailView: View {
+     /// Drives the TMDB filter editor cover for the selected tab's tmdb source (Grid) or the source
+     /// picked in the Edit menu (Rows).
+     @State private var editing: FolderDetailViewModel.EditableSource?
++    /// The Year pill's "Custom years…" entry is open (presented from `body`, which never unmounts).
++    @State private var editingCustomYears = false
++    /// The grid's one-time initial-focus seed ran (or its moment passed): a tab switch, a
++    /// refinement reload or a pop-back never moves focus. See `seedFirstCardFocus`.
++    @State private var didSeedCardFocus = false
++    /// The seed's own control -> card move must not be sent to the chips by
++    /// `redirectFocusFromControlToCards` (Compact); cleared by the next focus change.
++    @State private var seedingCardFocus = false
+     /// True once the grid has scrolled past its top (content offset > 8 pt). Derived through a Bool
+     /// transform in `onScrollGeometryChange`, so it writes once per crossing, not per scroll frame.
+     /// C: drives only `Edit Filters` (fade + disabled) and the probe now; the header itself is
+@@ -1556,6 +1585,11 @@ struct FolderDetailView: View {
+     /// the rule never redirects, so it cannot loop. Standard's chips are partly inside the pane, so
+     /// the engine finds them itself: the rule is false there.
+     private func redirectFocusFromControlToCards(old: FolderPageFocus?, new: FolderPageFocus?) {
++        // The initial-focus seed (`seedFirstCardFocus`) is a deliberate control -> card move.
++        if seedingCardFocus {
++            seedingCardFocus = false
++            if new?.holder == .card { return }
++        }
+         guard FolderHeaderFocusRedirect.shouldRedirect(previous: old?.holder ?? .outside,
+                                                        new: new?.holder ?? .outside,
+                                                        compact: headerMode == .compact,
+@@ -1607,7 +1641,8 @@ struct FolderDetailView: View {
+                                    isActive: usesStripRowsPage ? rowsAtTop : !gridScrolled,
+                                    editing: $editing,
+                                    top: layout == .grid ? FolderHeaderGeometry.editControlTop(headerMode) : FolderHeaderGeometry.restTop,
+-                                   pageFocus: $pageFocus)
++                                   pageFocus: $pageFocus,
++                                   onCustomYears: { editingCustomYears = true })
+                     .modifier(CollectionHeaderBandReclaim(active: layout == .grid && headerMode == .compact))
+             }
+         }
+@@ -1633,7 +1668,7 @@ struct FolderDetailView: View {
+         .onDisappear {
+             // FEAT-79 review r1 (P2-2): arm the restore only for a push from a card (focus was on,
+             // or had just left, a row card), not a tab switch or the Edit cover.
+-            if classicRows, editing == nil { classicFocusMemory.armIfLeavingFromCard() }
++            if classicRows, editing == nil, !editingCustomYears { classicFocusMemory.armIfLeavingFromCard() }
+             // BUG-190: the hero panel freezes in `FolderClassicHeroHost.onDisappear`.
+             tabBarVisibility.popImmersive()
+             model.stop()
+@@ -1657,6 +1692,11 @@ struct FolderDetailView: View {
+         .fullScreenCover(item: $editing, onDismiss: { model.reload() }) { source in
+             TmdbFilterEditorView(target: source)
+         }
++        // Apply writes the store; the page's `$choice` subscription (or, if the cover detached the
++        // page, `initialize` on its return) reloads every source from page 1.
++        .sheet(isPresented: $editingCustomYears) {
++            ResultsCustomYearsView(store: ResultsRefinementStore.shared)
++        }
+     }
+ 
+     /// Today's folder page, moved verbatim from `body`: whenever this folder resolves to Grid (Classic
+@@ -1766,6 +1806,25 @@ struct FolderDetailView: View {
+         .task(id: GridRevealKey(tab: model.selectedTabIndex, hasItems: !model.items.isEmpty)) {
+             await revealGridWhenWarm()
+         }
++        .onChange(of: model.items.isEmpty) { _, isEmpty in
++            if !isEmpty { seedFirstCardFocus() }
++        }
++    }
++
++    /// Initial focus: the Year + Sort pills sit above the grid, so on open the focus engine lands
++    /// on Year before the first page arrives. When the first items arrive, focus still resting there
++    /// moves to the first poster, once per page (ProfileSelectionView's `didSeedDefaultFocus`
++    /// pattern). Up from the first row still reaches the pills and chips by the documented routes.
++    private func seedFirstCardFocus() {
++        guard !didSeedCardFocus, !classicRows else { return }
++        didSeedCardFocus = true
++        guard pageFocus == .refine(0) else { return }
++        // A beat later: the first poster has to be laid out before it can take focus.
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
++            guard pageFocus == .refine(0), !model.items.isEmpty else { return }
++            seedingCardFocus = true
++            pageFocus = .firstCard
++        }
+     }
+ 
+     // MARK: - Classic rows page (BUG-190)
+@@ -1998,7 +2057,7 @@ struct FolderDetailView: View {
+                         }
+                         .cardFocusButtonStyle()
+                         .posterButtonShape()
+-                        .focused($pageFocus, equals: .card)
++                        .focused($pageFocus, equals: index == 0 ? FolderPageFocus.firstCard : FolderPageFocus.card)
+                         .titleHoldMenu(preview: item)
+                         .onAppear { model.itemAppeared(at: index) }
+                         // UI test69: only the first tile needs an identifier — the test reads its
+@@ -2240,17 +2299,26 @@ struct FolderDetailView: View {
+     }
+ 
+     /// On-device TMDB Discover filter editing for the selected tmdb tab (upstream 0fc4616b's
+-    /// exclusion filters + the existing include fields). Only shown for filter-consuming sources;
+-    /// doubles as the empty state's focus anchor (BUG-47) when the source currently matches nothing.
++    /// exclusion filters + the existing include fields), and on the "All" tab a menu of every
++    /// filter-editable source. Beside it, at the leading edge, the Year + Sort quick refinement
++    /// (`ResultsRefinementPills`), always shown, so it is also the empty state's focus anchor
++    /// (BUG-47) when a year filter or the source's own filters match nothing.
+     ///
+-    /// C: an overlay at the page's top-trailing corner, level with the logo's rest position, no
+-    /// longer part of the header. It fades on the `gridScrolled` crossing and is disabled while
+-    /// the grid is scrolled, so Up from the first grid row cannot land on an invisible button.
+-    @ViewBuilder
++    /// C: an overlay at the page's top edge, level with the logo's rest position, no longer part of
++    /// the header. It fades on the `gridScrolled` crossing and is disabled while the grid is
++    /// scrolled, so Up from the first grid row cannot land on an invisible button.
+     private var editFiltersOverlay: some View {
+-        if let source = model.editableSource {
+-            HStack {
+-                Spacer()
++        HStack(spacing: Theme.Spacing.md) {
++            // Leading, away from the centred title logo; the Edit control keeps the trailing corner.
++            ResultsRefinementPills(store: ResultsRefinementStore.shared,
++                                   focus: $pageFocus,
++                                   yearFocus: .refine(0),
++                                   sortFocus: .refine(1),
++                                   resetFocus: .refine(2),
++                                   isEnabled: !gridScrolled,
++                                   onCustomYears: { editingCustomYears = true })
++            Spacer()
++            if let source = model.editableSource {
+                 Button {
+                     editing = source
+                 } label: {
+@@ -2261,15 +2329,35 @@ struct FolderDetailView: View {
+                 .disabled(gridScrolled)
+                 .focused($pageFocus, equals: .control)
+                 .accessibilityIdentifier("folder.editFilters")
++            } else if model.selectedTabIsAll, !model.editableSources.isEmpty {
++                // The "All" tab: choose which source's filters to edit (the Rows page's Edit menu).
++                Menu {
++                    ForEach(model.editableSources) { source in
++                        Button {
++                            editing = source
++                        } label: {
++                            Label(String(localized: "Edit Filters: \(source.title)"),
++                                  systemImage: "line.3.horizontal.decrease.circle")
++                        }
++                    }
++                } label: {
++                    Label("Edit Filters", systemImage: "line.3.horizontal.decrease.circle")
++                        .font(Theme.Font.meta)
++                }
++                .menuStyle(.button)
++                .buttonStyle(.bordered)
++                .disabled(gridScrolled)
++                .focused($pageFocus, equals: .control)
++                .accessibilityIdentifier("folder.editFilters")
+             }
+-            // Full-width (the Spacer) focus section, as `FolderEditMenuBand` does in Stage: Up from
+-            // a chip or card anywhere along the page reaches the corner button.
+-            .focusSection()
+-            .padding(.top, FolderHeaderGeometry.editControlTop(headerMode))
+-            .padding(.trailing, Theme.Spacing.screen)
+-            .opacity(gridScrolled ? 0 : 1)
+-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: gridScrolled)
+         }
++        // Full-width (the Spacer) focus section, as `FolderEditMenuBand` does in Stage: Up from
++        // a chip or card anywhere along the page reaches the nearest control.
++        .focusSection()
++        .padding(.top, FolderHeaderGeometry.editControlTop(headerMode))
++        .padding(.horizontal, Theme.Spacing.screen)
++        .opacity(gridScrolled ? 0 : 1)
++        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: gridScrolled)
+     }
+ }
+ 
+@@ -2325,6 +2413,10 @@ struct FolderClassicHeroDebugLabel: View {
+ /// P1-2): the band stays the page's BUG-47 anchor while a folder's first rows load, and the Rows
+ /// page pulls focus to the first card as soon as a row is focusable (`requestInitialFocus`).
+ ///
++/// Results refinement (2026-11-28, owner request): the band now leads with the always-visible Year +
++/// Sort pills (`ResultsRefinementPills`) and the Edit menu is visible again; only the Go Back anchor
++/// keeps the hidden-at-rest rule above.
++///
+ /// Mounted once by `FolderDetailView`, outside the Rows/Grid switch. A full-width focus section (the
+ /// Library L1 pattern): Up from ANY card of the strip's top row (or from the grid's chips) reaches
+ /// it, and Down returns to the row the strip shows (its own focus section). A focus section only at
+@@ -2342,9 +2434,11 @@ struct FolderEditMenuBand: View {
+     /// GitHub #28: the page's shared focus value; the pill is `.control`. The band reads it for its
+     /// reveal and the page watches it for the chip-row redirect.
+     var pageFocus: FocusState<FolderPageFocus?>.Binding
++    /// The Year pill's "Custom years…" entry (the page presents it).
++    var onCustomYears: () -> Void = {}
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+     @Environment(\.dismiss) private var dismiss
+-    /// FEAT-71: the band shows only while its pill holds focus.
++    /// FEAT-71: the Go Back pill shows only while it holds focus.
+     private var menuFocused: Bool { pageFocus.wrappedValue == .control }
+     /// The at-rest opacity: invisible to a viewer, still a focus target (opacity 0 is not).
+     static let hiddenOpacity: Double = 0.011
+@@ -2368,18 +2462,21 @@ struct FolderEditMenuBand: View {
+             }
+         }
+         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isActive)
+-        // FEAT-71: hidden at rest, shown while focused (opacity only: layout and the focus section
+-        // are unchanged, so Up from row 0 still finds it). Device pass 2026-10-16: at opacity 0 the
+-        // pill was NOT a focus target on hardware (Up from row 0 logged `moveFail heading=up`), the
+-        // focus engine skips a fully transparent item; `hiddenOpacity` is as close to invisible as
+-        // the engine allows (the probe labels use the same value).
+-        .opacity(menuFocused ? 1 : Self.hiddenOpacity)
+-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: menuFocused)
+     }
+ 
++    /// Year + Sort quick refinement (always visible while the band is active: the owner's "two
++    /// visible refinement options"), then the Edit menu (visible too, since the Edit control is back
++    /// by request) or, with nothing to edit, the Go Back anchor (still hidden at rest, FEAT-71).
+     private var band: some View {
+-        HStack(spacing: 0) {
++        HStack(spacing: Theme.Spacing.md) {
+             Spacer(minLength: 0)
++            ResultsRefinementPills(store: ResultsRefinementStore.shared,
++                                   focus: pageFocus,
++                                   yearFocus: .refine(0),
++                                   sortFocus: .refine(1),
++                                   resetFocus: .refine(2),
++                                   isEnabled: isActive,
++                                   onCustomYears: onCustomYears)
+             if filterEntries.isEmpty {
+                 Button {
+                     dismiss()
+@@ -2391,6 +2488,12 @@ struct FolderEditMenuBand: View {
+                 .disabled(!isActive)
+                 .focused(pageFocus, equals: .control)
+                 .accessibilityIdentifier("folder.goBack")
++                // FEAT-71: hidden at rest, shown while focused (opacity only, so Up still finds it).
++                // Device pass 2026-10-16: at opacity 0 the pill was NOT a focus target on hardware
++                // (`moveFail heading=up`); `hiddenOpacity` is as close to invisible as the engine
++                // allows (the probe labels use the same value).
++                .opacity(menuFocused ? 1 : Self.hiddenOpacity)
++                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: menuFocused)
+             } else {
+                 Menu {
+                     ForEach(filterEntries) { source in
+@@ -2422,7 +2525,9 @@ struct FolderEditMenuBand: View {
+         case .rows:
+             return model.editableSources
+         case .grid:
+-            return model.editableSource.map { [$0] } ?? []
++            // A source tab: its own entry. The "All" tab: every filter-editable source.
++            if let source = model.editableSource { return [source] }
++            return model.selectedTabIsAll ? model.editableSources : []
+         }
+     }
+ 
+@@ -2432,7 +2537,7 @@ struct FolderEditMenuBand: View {
+         case .rows:
+             return String(localized: "Edit Filters: \(source.title)")
+         case .grid:
+-            return String(localized: "Edit Filters")
++            return model.editableSource != nil ? String(localized: "Edit Filters") : String(localized: "Edit Filters: \(source.title)")
+         }
+     }
+ }
+@@ -2532,17 +2637,26 @@ final class ClassicRowsFocusMemory {
+ /// or leaves the grid, not on every move between posters (a per-card value invalidated the whole
+ /// page body on each press; measured 1 body evaluation per press). It is therefore read-only state:
+ /// nothing may ever WRITE `.card` (with a value shared by many views a write would be ambiguous).
+-/// The only writes are `.chip(i)` (the redirect) and nil.
++/// The only writes are `.chip(i)` (the redirect), `.refine(0)` (Reset handing focus to Year),
++/// `.firstCard` (the one-time initial-focus seed) and nil. `.firstCard` costs one extra body
++/// evaluation when focus crosses the first poster, nothing on other moves.
+ enum FolderPageFocus: Hashable {
+     case control
++    /// The Year / Sort / Reset quick refinement pills (0, 1, 2) beside the Edit control. One value
++    /// each (never shared), so Reset can hand focus to Year when it goes away; they count as the
++    /// header control for every focus rule.
++    case refine(Int)
+     case chip(Int)
+     case card
++    /// The grid's first poster only (every other poster is `.card`), so the page's one-time
++    /// initial-focus seed can write it unambiguously. Counts as `.card` for every focus rule.
++    case firstCard
+ 
+     var holder: FolderFocusHolder {
+         switch self {
+-        case .control: return .control
++        case .control, .refine: return .control
+         case .chip: return .chip
+-        case .card: return .card
++        case .card, .firstCard: return .card
+         }
+     }
+ }
+diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
+new file mode 100644
+index 0000000..86f5653
+--- /dev/null
++++ b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
+@@ -0,0 +1,382 @@
++import Combine
++import SwiftUI
++import SharedCore
++
++// Year + Sort quick refinement for every result screen (collection folder pages, Grid and Rows, and
++// the "See all" catalog grid). One choice per Nuvio profile on this Apple TV, stored in UserDefaults
++// and pushed into the shared `ResultsRefinementState`, which `FolderDetailRepository` and
++// `CatalogRepository` read when they fetch a page (TMDB Discover sources get it in the query; every
++// other source is filtered and sorted page by page; see shared `ResultsRefinement.kt`).
++
++/// The stored choice, as the shared model's string keys (`ResultsYearPreset.key`,
++/// `ResultsSort.key`); 0 = no custom bound.
++nonisolated struct ResultsRefinementChoice: Equatable {
++    var yearKey: String
++    var customFrom: Int
++    var customTo: Int
++    var sortKey: String
++
++    static let `default` = ResultsRefinementChoice(yearKey: "any", customFrom: 0, customTo: 0, sortKey: "original")
++
++    /// The Year menu's presets, in menu order ("custom" is entered through its own item).
++    static let yearKeys = ["any", "this_year", "last_5_years", "2020s", "2010s", "2000s", "1990s", "1980s", "older"]
++    static let sortKeys = ["original", "popularity", "rating", "vote_count", "release_date"]
++
++    var yearIsAny: Bool { yearKey == "any" || (yearKey == "custom" && customFrom == 0 && customTo == 0) }
++    var isDefault: Bool { yearIsAny && sortKey == "original" }
++
++    /// The shared model value.
++    var refinement: ResultsRefinement {
++        ResultsRefinement.companion.fromKeys(yearKey: yearKey,
++                                             customFrom: Int32(customFrom),
++                                             customTo: Int32(customTo),
++                                             sortKey: sortKey)
++    }
++
++    var yearLabel: String {
++        yearKey == "custom" ? Self.customLabel(from: customFrom, to: customTo) : Self.yearLabel(yearKey)
++    }
++
++    var sortLabel: String { Self.sortLabel(sortKey) }
++
++    static func yearLabel(_ key: String) -> String {
++        switch key {
++        case "this_year": return String(localized: "This year")
++        case "last_5_years": return String(localized: "Last 5 years")
++        case "2020s": return String(localized: "2020s")
++        case "2010s": return String(localized: "2010s")
++        case "2000s": return String(localized: "2000s")
++        case "1990s": return String(localized: "1990s")
++        case "1980s": return String(localized: "1980s")
++        case "older": return String(localized: "Older (before 1980)")
++        default: return String(localized: "Any")
++        }
++    }
++
++    static func customLabel(from: Int, to: Int) -> String {
++        let lower = from > 0 && to > 0 ? min(from, to) : from
++        let upper = from > 0 && to > 0 ? max(from, to) : to
++        switch (lower > 0, upper > 0) {
++        case (true, true): return lower == upper ? String(lower) : "\(String(lower))\u{2013}\(String(upper))"
++        case (true, false): return String(localized: "From \(String(lower))")
++        case (false, true): return String(localized: "Up to \(String(upper))")
++        case (false, false): return String(localized: "Any")
++        }
++    }
++
++    static func sortLabel(_ key: String) -> String {
++        switch key {
++        case "popularity": return String(localized: "Popularity")
++        case "rating": return String(localized: "Rating")
++        case "vote_count": return String(localized: "Vote count")
++        case "release_date": return String(localized: "Release date")
++        default: return String(localized: "Original")
++        }
++    }
++
++    // MARK: UserDefaults
++
++    init(yearKey: String, customFrom: Int, customTo: Int, sortKey: String) {
++        self.yearKey = yearKey
++        self.customFrom = customFrom
++        self.customTo = customTo
++        self.sortKey = sortKey
++    }
++
++    /// Decodes a stored dictionary; anything missing or unknown reads as the default.
++    init(stored: [String: Any]?) {
++        let year = stored?["year"] as? String ?? Self.default.yearKey
++        let sort = stored?["sort"] as? String ?? Self.default.sortKey
++        let custom = year == "custom"
++        self.init(yearKey: Self.yearKeys.contains(year) || custom ? year : Self.default.yearKey,
++                  customFrom: custom ? (stored?["from"] as? Int ?? 0) : 0,
++                  customTo: custom ? (stored?["to"] as? Int ?? 0) : 0,
++                  sortKey: Self.sortKeys.contains(sort) ? sort : Self.default.sortKey)
++    }
++
++    var stored: [String: Any] {
++        ["year": yearKey, "from": customFrom, "to": customTo, "sort": sortKey]
++    }
++}
++
++/// The active profile's choice. Result screens call `syncWithActiveProfile()` before their first
++/// load (the launch and profile-switch path: only these screens read it) and observe `choice` to
++/// reload when it changes.
++@MainActor
++final class ResultsRefinementStore: ObservableObject {
++    static let shared = ResultsRefinementStore()
++
++    @Published private(set) var choice = ResultsRefinementChoice.default
++
++    private let defaults: UserDefaults
++    /// The profile slot `choice` was read for (nil before the first sync).
++    private var profileId: Int32?
++
++    init(defaults: UserDefaults = .standard) {
++        self.defaults = defaults
++    }
++
++    /// UserDefaults key of the choice for profile slot `profileId`.
++    nonisolated static func defaultsKey(profileId: Int32) -> String {
++        "results.refinement.\(profileId)"
++    }
++
++    /// Loads the active profile's stored choice when the profile changed since the last read (first
++    /// launch, a profile switch) and pushes it into the shared holder.
++    func syncWithActiveProfile() {
++        let active = ProfileRepository.shared.activeProfileId
++        guard active != profileId else { return }
++        profileId = active
++        apply(ResultsRefinementChoice(stored: defaults.dictionary(forKey: Self.defaultsKey(profileId: active))))
++    }
++
++    /// A preset. Re-picking the active row is a no-op, so an active custom range is never zeroed
++    /// (the "custom" row opens the from/to entry instead: `ResultsRefinementPills`).
++    func setYear(_ key: String) {
++        syncWithActiveProfile()
++        guard key != choice.yearKey, key != "custom" else { return }
++        var next = choice
++        next.yearKey = key
++        next.customFrom = 0
++        next.customTo = 0
++        set(next)
++    }
++
++    /// A custom range; both bounds 0 means Any.
++    func setCustomYears(from: Int, to: Int) {
++        syncWithActiveProfile()
++        var next = choice
++        if from == 0 && to == 0 {
++            next.yearKey = "any"
++            next.customFrom = 0
++            next.customTo = 0
++        } else {
++            next.yearKey = "custom"
++            next.customFrom = from > 0 && to > 0 ? min(from, to) : from
++            next.customTo = from > 0 && to > 0 ? max(from, to) : to
++        }
++        set(next)
++    }
++
++    func setSort(_ key: String) {
++        syncWithActiveProfile()
++        var next = choice
++        next.sortKey = key
++        set(next)
++    }
++
++    func reset() {
++        syncWithActiveProfile()
++        set(.default)
++    }
++
++    private func set(_ next: ResultsRefinementChoice) {
++        syncWithActiveProfile()
++        guard next != choice else { return }
++        if let profileId {
++            defaults.set(next.stored, forKey: Self.defaultsKey(profileId: profileId))
++        }
++        apply(next)
++    }
++
++    /// The shared holder first: `$choice` subscribers reload from it (`@Published` emits before the
++    /// stored value changes, so the repositories must already see the new refinement).
++    private func apply(_ next: ResultsRefinementChoice) {
++        ResultsRefinementState.shared.update(refinement: next.refinement)
++        if next != choice { choice = next }
++    }
++}
++
++/// The two quick controls, "Year: …" and "Sort: …", plus a one-press Reset whenever either is not
++/// the default. Same pill look as the folder page's Edit control (bordered, `Theme.Font.meta`). The
++/// host gives the focus values (one per pill, so Reset can hand focus to Year when it goes away)
++/// and owns the Custom years entry (`onCustomYears`), presented from a view that never unmounts.
++struct ResultsRefinementPills<Focus: Hashable>: View {
++    @ObservedObject var store: ResultsRefinementStore
++    let focus: FocusState<Focus?>.Binding
++    let yearFocus: Focus
++    let sortFocus: Focus
++    let resetFocus: Focus
++    var isEnabled: Bool = true
++    let onCustomYears: () -> Void
++
++    var body: some View {
++        HStack(spacing: Theme.Spacing.md) {
++            yearMenu
++            sortMenu
++            if !store.choice.isDefault {
++                Button {
++                    store.reset()
++                    // The pill goes away with the refinement; keep focus on this row.
++                    focus.wrappedValue = yearFocus
++                } label: {
++                    Label(String(localized: "Reset"), systemImage: "arrow.counterclockwise")
++                        .font(Theme.Font.meta)
++                }
++                .buttonStyle(.bordered)
++                .disabled(!isEnabled)
++                .focused(focus, equals: resetFocus)
++                .accessibilityIdentifier("results.reset")
++            }
++        }
++    }
++
++    private var yearMenu: some View {
++        Menu {
++            Picker(String(localized: "Year"), selection: Binding(
++                get: { store.choice.yearKey },
++                // The "custom" row (shown while a custom range is on) reopens the from/to entry,
++                // pre-filled with the current range; presets go to the store.
++                set: { key in
++                    if key == "custom" { onCustomYears() } else { store.setYear(key) }
++                }
++            )) {
++                ForEach(ResultsRefinementChoice.yearKeys, id: \.self) { key in
++                    Text(ResultsRefinementChoice.yearLabel(key)).tag(key)
++                }
++                // Gives the Picker a matching tag while a custom range is on.
++                if store.choice.yearKey == "custom" {
++                    Text(store.choice.yearLabel).tag("custom")
++                }
++            }
++            Button {
++                onCustomYears()
++            } label: {
++                Label(String(localized: "Custom years\u{2026}"), systemImage: "calendar.badge.plus")
++            }
++        } label: {
++            Label(String(localized: "Year: \(store.choice.yearLabel)"), systemImage: "calendar")
++                .font(Theme.Font.meta)
++        }
++        .menuStyle(.button)
++        .buttonStyle(.bordered)
++        .disabled(!isEnabled)
++        .focused(focus, equals: yearFocus)
++        .accessibilityIdentifier("results.year")
++    }
++
++    private var sortMenu: some View {
++        Menu {
++            Picker(String(localized: "Sort"), selection: Binding(
++                get: { store.choice.sortKey },
++                set: { store.setSort($0) }
++            )) {
++                ForEach(ResultsRefinementChoice.sortKeys, id: \.self) { key in
++                    Text(ResultsRefinementChoice.sortLabel(key)).tag(key)
++                }
++            }
++        } label: {
++            Label(String(localized: "Sort: \(store.choice.sortLabel)"), systemImage: "arrow.up.arrow.down")
++                .font(Theme.Font.meta)
++        }
++        .menuStyle(.button)
++        .buttonStyle(.bordered)
++        .disabled(!isEnabled)
++        .focused(focus, equals: sortFocus)
++        .accessibilityIdentifier("results.sort")
++    }
++}
++
++/// Custom years: a from and a to year (either may be blank for an open range), on the tvOS keyboard
++/// like the TMDB filter editor's fields. Apply writes the store; Cancel and Menu leave it as it was.
++struct ResultsCustomYearsView: View {
++    @ObservedObject var store: ResultsRefinementStore
++    @Environment(\.dismiss) private var dismiss
++    @State private var fromText: String
++    @State private var toText: String
++    @State private var invalid = false
++
++    init(store: ResultsRefinementStore) {
++        self.store = store
++        let choice = store.choice
++        let custom = choice.yearKey == "custom"
++        _fromText = State(initialValue: custom && choice.customFrom > 0 ? String(choice.customFrom) : "")
++        _toText = State(initialValue: custom && choice.customTo > 0 ? String(choice.customTo) : "")
++    }
++
++    var body: some View {
++        ZStack {
++            Theme.Palette.background.ignoresSafeArea()
++
++            VStack(alignment: .leading, spacing: Theme.Spacing.sectionGap) {
++                VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
++                    Text("Custom years")
++                        .font(Theme.Font.screenTitle)
++                        .foregroundStyle(Theme.Palette.textPrimary)
++                    Text("Enter four-digit years. Leave one blank for an open range.")
++                        .font(Theme.Font.caption)
++                        .foregroundStyle(Theme.Palette.textSecondary)
++                }
++
++                yearField(label: String(localized: "From year"), placeholder: "1990", text: $fromText)
++                yearField(label: String(localized: "To year"), placeholder: "2010", text: $toText)
++
++                if invalid {
++                    Text("Use four-digit years, for example 1995.")
++                        .font(Theme.Font.meta)
++                        .foregroundStyle(Theme.Palette.accent)
++                }
++
++                HStack(spacing: Theme.Spacing.lg) {
++                    Button {
++                        apply()
++                    } label: {
++                        Text("Apply")
++                            .font(Theme.Font.meta)
++                            .prominentAccentLabel()
++                            .padding(.horizontal, Theme.Spacing.lg)
++                            .padding(.vertical, Theme.Spacing.xxs + 2)
++                    }
++                    .buttonStyle(.borderedProminent)
++                    .tint(Theme.Palette.accent)
++                    .accessibilityIdentifier("results.customYears.apply")
++
++                    Button("Cancel") { dismiss() }
++                        .buttonStyle(.bordered)
++                }
++                .focusRow(alignment: .leading)
++            }
++            .padding(Theme.Spacing.screen)
++            .frame(maxWidth: 1500, alignment: .leading)
++        }
++    }
++
++    private func yearField(label: String, placeholder: String, text: Binding<String>) -> some View {
++        VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
++            Text(label)
++                .font(Theme.Font.caption)
++                .foregroundStyle(Theme.Palette.textPrimary)
++            HStack(spacing: Theme.Spacing.md) {
++                Image(systemName: "calendar")
++                    .foregroundStyle(Theme.Palette.textSecondary)
++                TextField(placeholder, text: text)
++                    .textFieldStyle(.plain)
++                    .autocorrectionDisabled()
++                    .textInputAutocapitalization(.never)
++                    .font(Theme.Font.body)
++                    .foregroundStyle(Theme.Palette.textPrimary)
++            }
++            .padding(Theme.Spacing.lg)
++            .frame(maxWidth: 1100)
++            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Theme.Radius.card))
++        }
++        .focusRow(alignment: .leading)
++    }
++
++    private func apply() {
++        guard let from = Self.parseYear(fromText), let to = Self.parseYear(toText) else {
++            invalid = true
++            return
++        }
++        store.setCustomYears(from: from, to: to)
++        dismiss()
++    }
++
++    /// Blank → 0 (open bound); a four-digit year from 1800 to 2200 → itself; anything else → nil.
++    nonisolated static func parseYear(_ text: String) -> Int? {
++        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
++        if trimmed.isEmpty { return 0 }
++        guard trimmed.count == 4, let year = Int(trimmed), (1800...2200).contains(year) else { return nil }
++        return year
++    }
++}
+diff --git a/iosApp/NuvioTVTests/CollectionHeaderStyleTests.swift b/iosApp/NuvioTVTests/CollectionHeaderStyleTests.swift
+index 702d9fc..7d39d09 100644
+--- a/iosApp/NuvioTVTests/CollectionHeaderStyleTests.swift
++++ b/iosApp/NuvioTVTests/CollectionHeaderStyleTests.swift
+@@ -75,5 +75,7 @@ final class FolderHeaderFocusRedirectTests: XCTestCase {
+         XCTAssertEqual(FolderPageFocus.control.holder, .control)
+         XCTAssertEqual(FolderPageFocus.chip(2).holder, .chip)
+         XCTAssertEqual(FolderPageFocus.card.holder, .card)
++        XCTAssertEqual(FolderPageFocus.refine(0).holder, .control, "the Year/Sort/Reset pills are the header control")
++        XCTAssertEqual(FolderPageFocus.firstCard.holder, .card, "the first poster is a card")
+     }
+ }
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt
+index 6b181e6..7bf8667 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt
+@@ -7,14 +7,16 @@ import com.nuvio.app.core.poster.CustomPosterScreen
+ import com.nuvio.app.core.poster.CustomPosterUrlRepository
+ import com.nuvio.app.core.poster.withCustomPosterUrls
+ import com.nuvio.app.features.collection.CollectionRepository
+-import com.nuvio.app.features.collection.TmdbCollectionSourceResolver
++import com.nuvio.app.features.collection.ResultsRefinement
++import com.nuvio.app.features.collection.ResultsRefinementState
+ import com.nuvio.app.features.collection.catalogRouteKey
++import com.nuvio.app.features.collection.refinedForResults
++import com.nuvio.app.features.collection.resolveRefinedCollectionSource
+ import com.nuvio.app.features.library.LibraryRepository
+ import com.nuvio.app.features.library.sortLibraryItems
+ import com.nuvio.app.features.library.toMetaPreview
+ import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+ import com.nuvio.app.features.home.filterReleasedItems
+-import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
+ import com.nuvio.app.features.watchprogress.CurrentDateProvider
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
+@@ -239,11 +241,12 @@ object CatalogRepository {
+                             search = target.search,
+                             skip = requestedSkip.takeIf { it > 0 },
+                             forceRefresh = forceRefresh,
+-                        )
++                        ).refinedForResults(request.refinement)
+ 
+                         is CatalogTarget.CollectionSource -> fetchCollectionSourcePage(
+                             target = target,
+                             page = requestedSkip.takeIf { it > 0 } ?: 1,
++                            refinement = request.refinement,
+                         )
+ 
+                         is CatalogTarget.Library -> error(resourceString("Unable to load catalog items.", StringKey.catalog_load_failed))
+@@ -306,6 +309,10 @@ object CatalogRepository {
+         CatalogRequest(
+             target = target,
+             hideUnreleasedContent = HomeCatalogSettingsRepository.snapshot().hideUnreleasedContent,
++            // The Year + Sort refinement is part of the request, so a change makes [load] refetch
++            // from page 1 instead of early-returning with pages fetched under the old one. The
++            // Library grid has its own sort and is never refined.
++            refinement = if (target is CatalogTarget.Library) ResultsRefinement.DEFAULT else ResultsRefinementState.current,
+         )
+ }
+ 
+@@ -318,6 +325,7 @@ private fun CatalogPage.withUnreleasedFilter(hideUnreleasedContent: Boolean): Ca
+ private suspend fun fetchCollectionSourcePage(
+     target: CatalogTarget.CollectionSource,
+     page: Int,
++    refinement: ResultsRefinement,
+ ): CatalogPage {
+     CollectionRepository.initialize()
+     val source = CollectionRepository.getCollection(target.collectionId)
+@@ -328,8 +336,7 @@ private suspend fun fetchCollectionSourcePage(
+         ?: error(resourceString("Unable to load catalog items.", StringKey.catalog_load_failed))
+ 
+     return when {
+-        source.isTmdb -> TmdbCollectionSourceResolver.resolve(source = source, page = page)
+-        source.isTrakt -> TraktPublicListSourceResolver.resolve(source = source, page = page)
++        source.isTmdb || source.isTrakt -> resolveRefinedCollectionSource(source = source, page = page, refinement = refinement)
+         else -> error(resourceString("Unable to load catalog items.", StringKey.catalog_load_failed))
+     }
+ }
+@@ -337,4 +344,5 @@ private suspend fun fetchCollectionSourcePage(
+ private data class CatalogRequest(
+     val target: CatalogTarget,
+     val hideUnreleasedContent: Boolean,
++    val refinement: ResultsRefinement,
+ )
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt
+index ddfd393..f8244cd 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt
+@@ -22,7 +22,6 @@ import com.nuvio.app.features.home.HomeCatalogSection
+ import com.nuvio.app.features.home.MetaPreview
+ import com.nuvio.app.features.home.filterReleasedItems
+ import com.nuvio.app.features.home.stableKey
+-import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
+ import com.nuvio.app.features.watchprogress.CurrentDateProvider
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
+@@ -131,6 +130,10 @@ object FolderDetailRepository {
+         /// Upstream 05fd435ca: add-on tab labels carry the type only when "Show catalog type" is
+         /// on, so flipping it between visits must rebuild the tabs.
+         val showCatalogType: Boolean,
++        /// Year + Sort refinement (ResultsRefinementState): every page is fetched through it, so
++        /// retained items are a function of it too, and a page built with another refinement is
++        /// never shown on re-entry.
++        val refinement: ResultsRefinement,
+     )
+ 
+     private var activeInputsSnapshot: RetainedInputs? = null
+@@ -146,6 +149,7 @@ object FolderDetailRepository {
+             },
+             hideUnreleasedContent = homeSettings.hideUnreleasedContent,
+             showCatalogType = homeSettings.showCatalogType,
++            refinement = ResultsRefinementState.current,
+         )
+     }
+ 
+@@ -169,8 +173,11 @@ object FolderDetailRepository {
+             // through to a full re-init; item staleness on re-entry is the same accepted trade
+             // UX-13 made for catalog grids.
+             activeInputsSnapshot != null &&
+-            liveRetainedInputs(collectionId, folderId) == activeInputsSnapshot
++            // A refinement change alone keeps the tabs (and the selected one): applyRefinement
++            // below reloads their pages instead of a full re-init.
++            liveRetainedInputs(collectionId, folderId)?.copy(refinement = activeInputsSnapshot!!.refinement) == activeInputsSnapshot
+         ) {
++            applyRefinement()
+             // UX-14: a pop-back re-initialize after [detach]. Any tab whose load was in flight
+             // when the screen was covered still SAYS it's loading, but its job was cancelled —
+             // without this it would spin forever with no retry path.
+@@ -371,6 +378,24 @@ object FolderDetailRepository {
+         stalled.forEach { (index, resetNeeded) -> loadTabPage(index, reset = resetNeeded) }
+     }
+ 
++    /// The Year + Sort refinement changed while this folder is open: reload every source tab from
++    /// page 1 with it, keeping the tab structure and the selected tab. No-op when nothing is open
++    /// or the folder was already built with this refinement.
++    fun applyRefinement() {
++        val snapshot = activeInputsSnapshot ?: return
++        val refinement = ResultsRefinementState.current
++        if (snapshot.refinement == refinement) return
++        activeInputsSnapshot = snapshot.copy(refinement = refinement)
++        // Same lock as the load completions (reentrant): the All tab's rebuild below must not
++        // interleave with a page landing on Dispatchers.Default.
++        kotlinx.atomicfu.locks.synchronized(loadJobsLock) {
++            _uiState.value.tabs.forEachIndexed { index, tab ->
++                if (!tab.isAllTab) loadTabPage(index, reset = true)
++            }
++            rebuildAllTab()
++        }
++    }
++
+     fun loadMoreSelectedTab() {
+         val current = _uiState.value
+         val selectedTab = current.selectedTab ?: return
+@@ -438,18 +463,17 @@ object FolderDetailRepository {
+         // this map (via `registeredJob`, the self-reference a `val` initializer can't legally
+         // hold), and an eagerly-started job could in principle complete before the map write.
+         var registeredJob: Job? = null
++        // Read once per page: a refinement change reloads every tab (applyRefinement), so a
++        // load-more never mixes pages fetched under two refinements.
++        val refinement = ResultsRefinementState.current
+         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+             runCatching {
+                 val source = currentTab.source
+                 when {
+-                    source?.isTmdb == true -> TmdbCollectionSourceResolver.resolve(
+-                        source = source,
+-                        page = if (reset) 1 else requestedSkip,
+-                    )
+-
+-                    source?.isTrakt == true -> TraktPublicListSourceResolver.resolve(
++                    source != null && (source.isTmdb || source.isTrakt) -> resolveRefinedCollectionSource(
+                         source = source,
+                         page = if (reset) 1 else requestedSkip,
++                        refinement = refinement,
+                     )
+ 
+                     else -> fetchCatalogPage(
+@@ -458,7 +482,7 @@ object FolderDetailRepository {
+                         catalogId = currentTab.catalogId,
+                         genre = currentTab.genre,
+                         skip = requestedSkip.takeIf { it > 0 },
+-                    )
++                    ).refinedForResults(refinement)
+                 }.withUnreleasedFilter()
+             }.onSuccess { page ->
+                 // UX-14 (Codex gate 2, rounds 5+8): cancellation is cooperative — a job cancelled
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
+new file mode 100644
+index 0000000..43c34de
+--- /dev/null
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
+@@ -0,0 +1,273 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.catalog.CatalogPage
++import com.nuvio.app.features.home.MetaPreview
++
++/**
++ * The quick Year + Sort refinement shared by every result screen on tvOS (collection folder pages
++ * and the "See all" catalog grid). Pure: the current year is always passed in, so every rule here
++ * is unit-tested (`ResultsRefinementTest`). [ResultsRefinementState] holds the live value; the
++ * repositories read it when they fetch a page.
++ *
++ * Swift only ever talks to this type through the string keys ([ResultsYearPreset.key],
++ * [ResultsSort.key]) and [ResultsRefinement.Companion.fromKeys], so no Kotlin enum entry name has
++ * to be guessed on the Swift side.
++ */
++enum class ResultsYearPreset(val key: String) {
++    ANY("any"),
++    THIS_YEAR("this_year"),
++    LAST_5_YEARS("last_5_years"),
++    DECADE_2020S("2020s"),
++    DECADE_2010S("2010s"),
++    DECADE_2000S("2000s"),
++    DECADE_1990S("1990s"),
++    DECADE_1980S("1980s"),
++    OLDER("older"),
++    CUSTOM("custom");
++
++    companion object {
++        fun fromKey(key: String?): ResultsYearPreset =
++            entries.firstOrNull { it.key == key } ?: ANY
++    }
++}
++
++enum class ResultsSort(val key: String) {
++    /** Each source's own order: its saved `sortBy`, or the add-on's order. */
++    ORIGINAL("original"),
++    POPULARITY("popularity"),
++    RATING("rating"),
++    VOTE_COUNT("vote_count"),
++    RELEASE_DATE("release_date");
++
++    companion object {
++        fun fromKey(key: String?): ResultsSort =
++            entries.firstOrNull { it.key == key } ?: ORIGINAL
++    }
++}
++
++/** An inclusive range of release years; a null bound is open. */
++data class ResultsYearRange(val from: Int?, val to: Int?) {
++    fun contains(year: Int): Boolean =
++        (from == null || year >= from) && (to == null || year <= to)
++}
++
++/**
++ * The TMDB Discover release-date window after intersecting a source's own bounds with the
++ * refinement. [isEmpty] means the two can never overlap (the 1990s folder + "2010s"): the caller
++ * returns an empty page instead of sending a malformed query.
++ */
++data class ResultsDateWindow(
++    val gte: String?,
++    val lte: String?,
++    val isEmpty: Boolean,
++)
++
++data class ResultsRefinement(
++    val yearPreset: ResultsYearPreset = ResultsYearPreset.ANY,
++    val customFrom: Int? = null,
++    val customTo: Int? = null,
++    val sort: ResultsSort = ResultsSort.ORIGINAL,
++) {
++    val isDefault: Boolean
++        get() = yearRangeIsAny && sort == ResultsSort.ORIGINAL
++
++    private val yearRangeIsAny: Boolean
++        get() = yearPreset == ResultsYearPreset.ANY ||
++            (yearPreset == ResultsYearPreset.CUSTOM && customFrom == null && customTo == null)
++
++    /** The inclusive year range, or null for "Any". A reversed custom range is swapped. */
++    fun yearRange(currentYear: Int): ResultsYearRange? =
++        when (yearPreset) {
++            ResultsYearPreset.ANY -> null
++            ResultsYearPreset.THIS_YEAR -> ResultsYearRange(currentYear, currentYear)
++            ResultsYearPreset.LAST_5_YEARS -> ResultsYearRange(currentYear - 4, currentYear)
++            ResultsYearPreset.DECADE_2020S -> ResultsYearRange(2020, 2029)
++            ResultsYearPreset.DECADE_2010S -> ResultsYearRange(2010, 2019)
++            ResultsYearPreset.DECADE_2000S -> ResultsYearRange(2000, 2009)
++            ResultsYearPreset.DECADE_1990S -> ResultsYearRange(1990, 1999)
++            ResultsYearPreset.DECADE_1980S -> ResultsYearRange(1980, 1989)
++            ResultsYearPreset.OLDER -> ResultsYearRange(null, 1979)
++            ResultsYearPreset.CUSTOM -> {
++                val from = customFrom
++                val to = customTo
++                when {
++                    from == null && to == null -> null
++                    from != null && to != null && from > to -> ResultsYearRange(to, from)
++                    else -> ResultsYearRange(from, to)
++                }
++            }
++        }
++
++    /**
++     * Client-side year filter. Items with no parsable year are kept only when the filter is "Any"
++     * (a year filter cannot vouch for an undated title).
++     */
++    fun matchesYear(preview: MetaPreview, currentYear: Int): Boolean {
++        val range = yearRange(currentYear) ?: return true
++        val year = releaseYearOf(preview) ?: return false
++        return range.contains(year)
++    }
++
++    /**
++     * The TMDB `sort_by` that replaces the source's own, already in the media type's variant
++     * (release date is `primary_release_date` for movies, `first_air_date` for TV). Null for
++     * Original: the source keeps its saved sort.
++     */
++    fun tmdbSortOverride(mediaType: TmdbCollectionMediaType): String? =
++        when (sort) {
++            ResultsSort.ORIGINAL -> null
++            ResultsSort.POPULARITY -> TmdbCollectionSort.POPULAR_DESC.value
++            ResultsSort.RATING -> TmdbCollectionSort.VOTE_AVERAGE_DESC.value
++            ResultsSort.VOTE_COUNT -> TmdbCollectionSort.VOTE_COUNT_DESC.value
++            ResultsSort.RELEASE_DATE -> when (mediaType) {
++                TmdbCollectionMediaType.MOVIE -> TmdbCollectionSort.RELEASE_DATE_DESC.value
++                TmdbCollectionMediaType.TV -> TmdbCollectionSort.FIRST_AIR_DATE_DESC.value
++            }
++        }
++
++    /**
++     * Intersects the source's own Discover bounds (`releaseDateGte`/`releaseDateLte`, and its
++     * single `year` when set) with the refinement's year range. With "Any" the source's bounds
++     * are returned unchanged.
++     */
++    fun discoverDateWindow(filters: TmdbCollectionFilters?, currentYear: Int): ResultsDateWindow {
++        val sourceGte = normalizedDate(filters?.releaseDateGte, endOfYear = false)
++        val sourceLte = normalizedDate(filters?.releaseDateLte, endOfYear = true)
++        val range = yearRange(currentYear)
++            ?: return ResultsDateWindow(gte = sourceGte, lte = sourceLte, isEmpty = false)
++        val gte = laterOf(sourceGte, range.from?.let { yearDate(it, endOfYear = false) })
++        val lte = earlierOf(sourceLte, range.to?.let { yearDate(it, endOfYear = true) })
++        val sourceYearOutside = filters?.year?.let { !range.contains(it) } == true
++        val empty = sourceYearOutside || (gte != null && lte != null && gte > lte)
++        return ResultsDateWindow(gte = gte, lte = lte, isEmpty = empty)
++    }
++
++    /** The `sort_by` a Discover query runs with: the override, else the source's own. */
++    fun effectiveDiscoverSort(sourceSortBy: String?, mediaType: TmdbCollectionMediaType): String? =
++        tmdbSortOverride(mediaType) ?: sourceSortBy
++
++    /**
++     * The source's Discover filters with the refinement merged in, or null when nothing can match
++     * (the caller returns an empty page). On top of [discoverDateWindow]:
++     * - a rating sort (`vote_average.desc`) gets a vote floor of at least [MOVIE_RATING_VOTE_FLOOR]
++     *   / [TV_RATING_VOTE_FLOOR] (a folder's own higher floor is kept), so one-vote 10.0s don't lead;
++     * - a release-date sort with no upper bound is capped at [todayIsoDate], so unreleased titles
++     *   don't lead.
++     */
++    fun discoverFilters(
++        filters: TmdbCollectionFilters?,
++        mediaType: TmdbCollectionMediaType,
++        effectiveSort: String?,
++        currentYear: Int,
++        todayIsoDate: String,
++    ): TmdbCollectionFilters? {
++        val window = discoverDateWindow(filters, currentYear)
++        if (window.isEmpty) return null
++        val base = filters ?: TmdbCollectionFilters()
++        val ratingSort = effectiveSort == TmdbCollectionSort.VOTE_AVERAGE_DESC.value
++        val releaseSort = effectiveSort == TmdbCollectionSort.RELEASE_DATE_DESC.value ||
++            effectiveSort == TmdbCollectionSort.FIRST_AIR_DATE_DESC.value
++        val voteFloor = if (ratingSort) {
++            val minimum = if (mediaType == TmdbCollectionMediaType.TV) TV_RATING_VOTE_FLOOR else MOVIE_RATING_VOTE_FLOOR
++            maxOf(base.voteCountGte ?: 0, minimum)
++        } else {
++            base.voteCountGte
++        }
++        val lte = window.lte ?: todayIsoDate.trim().take(10).takeIf { releaseSort && it.isNotEmpty() }
++        val gte = window.gte
++        if (gte != null && lte != null && gte > lte) return null
++        return base.copy(releaseDateGte = gte, releaseDateLte = lte, voteCountGte = voteFloor)
++    }
++
++    /** Year filter + sort applied to one loaded page (non-Discover sources). `rawItemCount` is kept. */
++    fun refinePage(page: CatalogPage, currentYear: Int): CatalogPage {
++        if (isDefault) return page
++        val filtered = page.items.filter { matchesYear(it, currentYear) }
++        val sorted = sortedForResults(filtered, sort)
++        return if (sorted == page.items) page else page.copy(items = sorted)
++    }
++
++    companion object {
++        val DEFAULT = ResultsRefinement()
++
++        /** Minimum TMDB votes behind a Discover rating sort (movies / TV). */
++        const val MOVIE_RATING_VOTE_FLOOR = 300
++        const val TV_RATING_VOTE_FLOOR = 100
++
++        /** Swift's entry point: string keys, 0 = no custom bound. */
++        fun fromKeys(yearKey: String, customFrom: Int, customTo: Int, sortKey: String): ResultsRefinement {
++            val preset = ResultsYearPreset.fromKey(yearKey)
++            val custom = preset == ResultsYearPreset.CUSTOM
++            return ResultsRefinement(
++                yearPreset = preset,
++                customFrom = customFrom.takeIf { custom && it > 0 },
++                customTo = customTo.takeIf { custom && it > 0 },
++                sort = ResultsSort.fromKey(sortKey),
++            )
++        }
++    }
++}
++
++private val yearPattern = Regex("""(?:^|\D)(\d{4})(?:\D|$)""")
++private val fullDatePattern = Regex("""^\d{4}-\d{2}-\d{2}""")
++private val bareYearPattern = Regex("""^\d{4}$""")
++
++/** The first four-digit year in `rawReleaseDate`, else in `releaseInfo` ("2019–2023" → 2019). */
++fun releaseYearOf(preview: MetaPreview): Int? =
++    listOf(preview.rawReleaseDate, preview.releaseInfo)
++        .firstNotNullOfOrNull { text ->
++            text?.let { yearPattern.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
++        }
++
++/**
++ * Client-side sort for sources the server cannot sort (TMDB lists/collections/people, Trakt,
++ * add-ons). Stable, so ties (and every item when sorting by Original) keep the source's order;
++ * items missing the sort key go last.
++ */
++fun sortedForResults(items: List<MetaPreview>, sort: ResultsSort): List<MetaPreview> =
++    when (sort) {
++        ResultsSort.ORIGINAL -> items
++        ResultsSort.POPULARITY -> items.sortedByDescendingNullsLast { it.popularity }
++        ResultsSort.RATING -> items.sortedByDescendingNullsLast { it.imdbRating?.trim()?.toDoubleOrNull() }
++        ResultsSort.VOTE_COUNT -> items.sortedByDescendingNullsLast { it.voteCount?.toDouble() }
++        ResultsSort.RELEASE_DATE -> items.sortedWith(
++            compareBy<MetaPreview> { releaseSortKey(it) == null }
++                .thenByDescending { releaseSortKey(it).orEmpty() },
++        )
++    }
++
++private fun List<MetaPreview>.sortedByDescendingNullsLast(key: (MetaPreview) -> Double?): List<MetaPreview> =
++    sortedWith(
++        compareBy<MetaPreview> { key(it) == null }
++            .thenByDescending { key(it) ?: 0.0 },
++    )
++
++/** "YYYY-MM-DD" when the date is full, else "YYYY" so a bare year still orders correctly. */
++private fun releaseSortKey(preview: MetaPreview): String? {
++    val raw = preview.rawReleaseDate?.trim().orEmpty()
++    if (fullDatePattern.containsMatchIn(raw)) return raw.take(10)
++    return releaseYearOf(preview)?.toString()?.padStart(4, '0')
++}
++
++private fun yearDate(year: Int, endOfYear: Boolean): String =
++    year.toString().padStart(4, '0') + if (endOfYear) "-12-31" else "-01-01"
++
++/** A source bound as an ISO date: blank → null, a bare year widened to its first/last day. */
++private fun normalizedDate(value: String?, endOfYear: Boolean): String? {
++    val trimmed = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
++    return if (bareYearPattern.matches(trimmed)) yearDate(trimmed.toInt(), endOfYear) else trimmed
++}
++
++private fun laterOf(a: String?, b: String?): String? =
++    when {
++        a == null -> b
++        b == null -> a
++        else -> if (a >= b) a else b
++    }
++
++private fun earlierOf(a: String?, b: String?): String? =
++    when {
++        a == null -> b
++        b == null -> a
++        else -> if (a <= b) a else b
++    }
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
+new file mode 100644
+index 0000000..d5b25c3
+--- /dev/null
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
+@@ -0,0 +1,91 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.catalog.CatalogPage
++import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
++import com.nuvio.app.features.watchprogress.CurrentDateProvider
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++
++/**
++ * The live Year + Sort refinement for every result screen. tvOS owns the value (persisted per
++ * profile in UserDefaults) and pushes it here at launch, on a profile switch and on every change;
++ * [FolderDetailRepository] and [com.nuvio.app.features.catalog.CatalogRepository] read it when they
++ * fetch a page. Mobile never sets it, so it stays [ResultsRefinement.DEFAULT] there (no change).
++ */
++object ResultsRefinementState {
++    private val _refinement = MutableStateFlow(ResultsRefinement.DEFAULT)
++    val refinement: StateFlow<ResultsRefinement> = _refinement.asStateFlow()
++
++    val current: ResultsRefinement
++        get() = _refinement.value
++
++    fun update(refinement: ResultsRefinement) {
++        _refinement.value = refinement
++    }
++}
++
++/** The calendar year the year presets resolve against. */
++internal fun refinementCurrentYear(): Int =
++    CurrentDateProvider.todayIsoDate().take(4).toIntOrNull() ?: 2026
++
++/**
++ * Resolves one page of a TMDB or Trakt collection source with [refinement] applied:
++ * TMDB DISCOVER / COMPANY / NETWORK get the sort override and the intersected date window in the
++ * query itself (so pagination stays server-side and correct); every other source is filtered and
++ * sorted client-side, page by page.
++ */
++internal suspend fun resolveRefinedCollectionSource(
++    source: CollectionSource,
++    page: Int,
++    refinement: ResultsRefinement,
++): CatalogPage {
++    if (refinement.isDefault) {
++        return if (source.isTmdb) {
++            TmdbCollectionSourceResolver.resolve(source = source, page = page)
++        } else {
++            TraktPublicListSourceResolver.resolve(source = source, page = page)
++        }
++    }
++    val currentYear = refinementCurrentYear()
++    if (source.isTmdb && source.isTmdbDiscoverLike()) {
++        val mediaType = if (source.tmdbSourceTypeOrDiscover() == TmdbCollectionSourceType.NETWORK) {
++            TmdbCollectionMediaType.TV
++        } else {
++            TmdbCollectionMediaType.fromString(source.mediaType)
++        }
++        val sortBy = refinement.effectiveDiscoverSort(source.sortBy, mediaType)
++        val filters = refinement.discoverFilters(
++            filters = source.filters,
++            mediaType = mediaType,
++            effectiveSort = sortBy,
++            currentYear = currentYear,
++            todayIsoDate = CurrentDateProvider.todayIsoDate(),
++        ) ?: return CatalogPage(items = emptyList(), rawItemCount = 0, nextSkip = null)
++        val refined = source.copy(sortBy = sortBy, filters = filters)
++        return TmdbCollectionSourceResolver.resolve(source = refined, page = page)
++    }
++    val resolved = if (source.isTmdb) {
++        TmdbCollectionSourceResolver.resolve(source = source, page = page)
++    } else {
++        TraktPublicListSourceResolver.resolve(source = source, page = page)
++    }
++    return refinement.refinePage(resolved, currentYear)
++}
++
++/** Client-side refinement of an add-on catalog page. */
++internal fun CatalogPage.refinedForResults(refinement: ResultsRefinement): CatalogPage =
++    if (refinement.isDefault) this else refinement.refinePage(this, refinementCurrentYear())
++
++/** Same fallback as the resolver's private `tmdbType()`: unknown or missing → DISCOVER. */
++internal fun CollectionSource.tmdbSourceTypeOrDiscover(): TmdbCollectionSourceType =
++    tmdbSourceType
++        ?.let { raw -> TmdbCollectionSourceType.entries.firstOrNull { it.name == raw.uppercase() } }
++        ?: TmdbCollectionSourceType.DISCOVER
++
++internal fun CollectionSource.isTmdbDiscoverLike(): Boolean =
++    tmdbSourceTypeOrDiscover() in setOf(
++        TmdbCollectionSourceType.DISCOVER,
++        TmdbCollectionSourceType.COMPANY,
++        TmdbCollectionSourceType.NETWORK,
++    )
+diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt
+new file mode 100644
+index 0000000..69374c5
+--- /dev/null
++++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt
+@@ -0,0 +1,432 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.catalog.CatalogPage
++import com.nuvio.app.features.home.MetaPreview
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertNull
++import kotlin.test.assertSame
++import kotlin.test.assertTrue
++
++class ResultsRefinementTest {
++
++    private val year = 2026
++
++    private fun item(
++        id: String,
++        raw: String? = null,
++        info: String? = null,
++        rating: String? = null,
++        votes: Int? = null,
++        popularity: Double? = null,
++    ) = MetaPreview(
++        id = id,
++        type = "movie",
++        name = id,
++        rawReleaseDate = raw,
++        releaseInfo = info,
++        imdbRating = rating,
++        voteCount = votes,
++        popularity = popularity,
++    )
++
++    private fun refinement(
++        preset: ResultsYearPreset = ResultsYearPreset.ANY,
++        from: Int? = null,
++        to: Int? = null,
++        sort: ResultsSort = ResultsSort.ORIGINAL,
++    ) = ResultsRefinement(yearPreset = preset, customFrom = from, customTo = to, sort = sort)
++
++    // region Year presets
++
++    @Test
++    fun `every preset resolves to its inclusive range`() {
++        assertNull(refinement().yearRange(year))
++        assertEquals(ResultsYearRange(2026, 2026), refinement(ResultsYearPreset.THIS_YEAR).yearRange(year))
++        assertEquals(ResultsYearRange(2022, 2026), refinement(ResultsYearPreset.LAST_5_YEARS).yearRange(year))
++        assertEquals(ResultsYearRange(2020, 2029), refinement(ResultsYearPreset.DECADE_2020S).yearRange(year))
++        assertEquals(ResultsYearRange(2010, 2019), refinement(ResultsYearPreset.DECADE_2010S).yearRange(year))
++        assertEquals(ResultsYearRange(2000, 2009), refinement(ResultsYearPreset.DECADE_2000S).yearRange(year))
++        assertEquals(ResultsYearRange(1990, 1999), refinement(ResultsYearPreset.DECADE_1990S).yearRange(year))
++        assertEquals(ResultsYearRange(1980, 1989), refinement(ResultsYearPreset.DECADE_1980S).yearRange(year))
++        assertEquals(ResultsYearRange(null, 1979), refinement(ResultsYearPreset.OLDER).yearRange(year))
++    }
++
++    @Test
++    fun `this year and last five years follow the injected current year`() {
++        assertEquals(ResultsYearRange(2030, 2030), refinement(ResultsYearPreset.THIS_YEAR).yearRange(2030))
++        assertEquals(ResultsYearRange(2026, 2030), refinement(ResultsYearPreset.LAST_5_YEARS).yearRange(2030))
++    }
++
++    @Test
++    fun `custom range keeps open bounds and swaps a reversed range`() {
++        assertEquals(ResultsYearRange(1995, 2005), refinement(ResultsYearPreset.CUSTOM, 1995, 2005).yearRange(year))
++        assertEquals(ResultsYearRange(1995, 2005), refinement(ResultsYearPreset.CUSTOM, 2005, 1995).yearRange(year))
++        assertEquals(ResultsYearRange(1995, null), refinement(ResultsYearPreset.CUSTOM, from = 1995).yearRange(year))
++        assertEquals(ResultsYearRange(null, 2005), refinement(ResultsYearPreset.CUSTOM, to = 2005).yearRange(year))
++        assertNull(refinement(ResultsYearPreset.CUSTOM).yearRange(year))
++    }
++
++    @Test
++    fun `default is Any plus Original, and an empty custom range counts as Any`() {
++        assertTrue(ResultsRefinement.DEFAULT.isDefault)
++        assertTrue(refinement(ResultsYearPreset.CUSTOM).isDefault)
++        assertFalse(refinement(ResultsYearPreset.DECADE_1990S).isDefault)
++        assertFalse(refinement(sort = ResultsSort.POPULARITY).isDefault)
++    }
++
++    // endregion
++
++    // region Keys (the Swift entry point)
++
++    @Test
++    fun `keys round trip and unknown keys fall back to the defaults`() {
++        ResultsYearPreset.entries.forEach { assertEquals(it, ResultsYearPreset.fromKey(it.key)) }
++        ResultsSort.entries.forEach { assertEquals(it, ResultsSort.fromKey(it.key)) }
++        assertEquals(ResultsYearPreset.ANY, ResultsYearPreset.fromKey("nope"))
++        assertEquals(ResultsYearPreset.ANY, ResultsYearPreset.fromKey(null))
++        assertEquals(ResultsSort.ORIGINAL, ResultsSort.fromKey("nope"))
++    }
++
++    @Test
++    fun `fromKeys treats zero as no bound and ignores custom bounds on presets`() {
++        assertEquals(
++            refinement(ResultsYearPreset.CUSTOM, 1990, null, ResultsSort.RATING),
++            ResultsRefinement.fromKeys("custom", 1990, 0, "rating"),
++        )
++        assertEquals(
++            refinement(ResultsYearPreset.DECADE_2010S),
++            ResultsRefinement.fromKeys("2010s", 1990, 1999, "original"),
++        )
++        assertEquals(ResultsRefinement.DEFAULT, ResultsRefinement.fromKeys("", 0, 0, ""))
++    }
++
++    // endregion
++
++    // region Client-side year filter
++
++    @Test
++    fun `year is read from rawReleaseDate first, then releaseInfo`() {
++        assertEquals(1999, releaseYearOf(item("a", raw = "1999-03-31", info = "2001")))
++        assertEquals(2019, releaseYearOf(item("b", info = "2019–2023")))
++        assertEquals(2015, releaseYearOf(item("c", info = "2015-")))
++        assertEquals(2004, releaseYearOf(item("d", raw = "2004-05-01T00:00:00.000Z")))
++        assertNull(releaseYearOf(item("e", info = "TBA")))
++        assertNull(releaseYearOf(item("f")))
++        assertNull(releaseYearOf(item("g", info = "123456")), "six digits is not a year")
++    }
++
++    @Test
++    fun `matchesYear keeps items in range and undated items only for Any`() {
++        val nineties = refinement(ResultsYearPreset.DECADE_1990S)
++        assertTrue(nineties.matchesYear(item("a", raw = "1990-01-01"), year))
++        assertTrue(nineties.matchesYear(item("b", info = "1999"), year))
++        assertFalse(nineties.matchesYear(item("c", info = "2000"), year))
++        assertFalse(nineties.matchesYear(item("d"), year), "an undated title is dropped by a year filter")
++        assertTrue(ResultsRefinement.DEFAULT.matchesYear(item("d"), year), "but kept by Any")
++        assertTrue(refinement(ResultsYearPreset.OLDER).matchesYear(item("e", info = "1950"), year))
++        assertFalse(refinement(ResultsYearPreset.OLDER).matchesYear(item("f", info = "1980"), year))
++    }
++
++    // endregion
++
++    // region Client-side sort
++
++    @Test
++    fun `original keeps the source order`() {
++        val items = listOf(item("b", rating = "5", popularity = 1.0), item("a", rating = "9", popularity = 50.0))
++        assertEquals(items, sortedForResults(items, ResultsSort.ORIGINAL))
++    }
++
++    @Test
++    fun `popularity sorts descending with missing popularity last and ties stable`() {
++        val items = listOf(
++            item("none"),
++            item("low", popularity = 3.5),
++            item("high", popularity = 120.0),
++            item("tie", popularity = 3.5),
++            item("none2"),
++        )
++        assertEquals(
++            listOf("high", "low", "tie", "none", "none2"),
++            sortedForResults(items, ResultsSort.POPULARITY).map { it.id },
++        )
++    }
++
++    @Test
++    fun `rating sorts by imdbRating descending with unrated last and ties stable`() {
++        val items = listOf(
++            item("none"),
++            item("low", rating = "6.1"),
++            item("high", rating = "8.4"),
++            item("bad", rating = "N/A"),
++            item("tie", rating = "6.1"),
++        )
++        assertEquals(
++            listOf("high", "low", "tie", "none", "bad"),
++            sortedForResults(items, ResultsSort.RATING).map { it.id },
++        )
++    }
++
++    @Test
++    fun `vote count sorts descending with missing counts last`() {
++        val items = listOf(item("x"), item("few", votes = 10), item("many", votes = 9000))
++        assertEquals(listOf("many", "few", "x"), sortedForResults(items, ResultsSort.VOTE_COUNT).map { it.id })
++    }
++
++    @Test
++    fun `release date sorts newest first with undated last`() {
++        val items = listOf(
++            item("undated"),
++            item("old", info = "1984"),
++            item("new", raw = "2024-06-01"),
++            item("mid", raw = "2024-01-15"),
++            item("series", info = "2010–2015"),
++        )
++        assertEquals(
++            listOf("new", "mid", "series", "old", "undated"),
++            sortedForResults(items, ResultsSort.RELEASE_DATE).map { it.id },
++        )
++    }
++
++    @Test
++    fun `refinePage filters then sorts and keeps rawItemCount for pagination`() {
++        val page = CatalogPage(
++            items = listOf(
++                item("a", info = "1995", rating = "6"),
++                item("b", info = "2015", rating = "9"),
++                item("c", info = "1998", rating = "8"),
++            ),
++            rawItemCount = 20,
++            nextSkip = 20,
++        )
++        val refined = refinement(ResultsYearPreset.DECADE_1990S, sort = ResultsSort.RATING).refinePage(page, year)
++        assertEquals(listOf("c", "a"), refined.items.map { it.id })
++        assertEquals(20, refined.rawItemCount)
++        assertEquals(20, refined.nextSkip)
++        assertSame(page, ResultsRefinement.DEFAULT.refinePage(page, year))
++    }
++
++    // endregion
++
++    // region TMDB Discover
++
++    @Test
++    fun `sort override is null for Original and uses the media type's release-date variant`() {
++        assertNull(refinement().tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
++        assertEquals("popularity.desc", refinement(sort = ResultsSort.POPULARITY).tmdbSortOverride(TmdbCollectionMediaType.TV))
++        assertEquals("vote_average.desc", refinement(sort = ResultsSort.RATING).tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
++        assertEquals("vote_count.desc", refinement(sort = ResultsSort.VOTE_COUNT).tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
++        assertEquals(
++            "primary_release_date.desc",
++            refinement(sort = ResultsSort.RELEASE_DATE).tmdbSortOverride(TmdbCollectionMediaType.MOVIE),
++        )
++        assertEquals(
++            "first_air_date.desc",
++            refinement(sort = ResultsSort.RELEASE_DATE).tmdbSortOverride(TmdbCollectionMediaType.TV),
++        )
++    }
++
++    @Test
++    fun `Any leaves the source's own dates untouched`() {
++        val filters = TmdbCollectionFilters(releaseDateGte = "1990-01-01", releaseDateLte = "1999-12-31")
++        assertEquals(
++            ResultsDateWindow("1990-01-01", "1999-12-31", isEmpty = false),
++            ResultsRefinement.DEFAULT.discoverDateWindow(filters, year),
++        )
++        assertEquals(ResultsDateWindow(null, null, isEmpty = false), ResultsRefinement.DEFAULT.discoverDateWindow(null, year))
++    }
++
++    @Test
++    fun `a preset on a source without dates becomes the window`() {
++        assertEquals(
++            ResultsDateWindow("2010-01-01", "2019-12-31", isEmpty = false),
++            refinement(ResultsYearPreset.DECADE_2010S).discoverDateWindow(null, year),
++        )
++        assertEquals(
++            ResultsDateWindow(null, "1979-12-31", isEmpty = false),
++            refinement(ResultsYearPreset.OLDER).discoverDateWindow(TmdbCollectionFilters(), year),
++        )
++    }
++
++    @Test
++    fun `the window intersects with the source's own range`() {
++        val since1995 = TmdbCollectionFilters(releaseDateGte = "1995-06-01")
++        assertEquals(
++            ResultsDateWindow("1995-06-01", "1999-12-31", isEmpty = false),
++            refinement(ResultsYearPreset.DECADE_1990S).discoverDateWindow(since1995, year),
++        )
++        val custom = refinement(ResultsYearPreset.CUSTOM, from = 1992, to = 2003)
++        val nineties = TmdbCollectionFilters(releaseDateGte = "1990-01-01", releaseDateLte = "1999-12-31")
++        assertEquals(ResultsDateWindow("1992-01-01", "1999-12-31", isEmpty = false), custom.discoverDateWindow(nineties, year))
++    }
++
++    @Test
++    fun `a decades folder plus a non-overlapping decade is empty, not a malformed query`() {
++        val nineties = TmdbCollectionFilters(releaseDateGte = "1990-01-01", releaseDateLte = "1999-12-31")
++        assertTrue(refinement(ResultsYearPreset.DECADE_2010S).discoverDateWindow(nineties, year).isEmpty)
++        assertTrue(refinement(ResultsYearPreset.THIS_YEAR).discoverDateWindow(nineties, year).isEmpty)
++        assertFalse(refinement(ResultsYearPreset.DECADE_1990S).discoverDateWindow(nineties, year).isEmpty)
++    }
++
++    @Test
++    fun `a source's single year outside the range is empty`() {
++        val year2001 = TmdbCollectionFilters(year = 2001)
++        assertTrue(refinement(ResultsYearPreset.DECADE_1990S).discoverDateWindow(year2001, year).isEmpty)
++        assertFalse(refinement(ResultsYearPreset.DECADE_2000S).discoverDateWindow(year2001, year).isEmpty)
++    }
++
++    @Test
++    fun `blank and bare-year source bounds are normalised`() {
++        val filters = TmdbCollectionFilters(releaseDateGte = " ", releaseDateLte = "1995")
++        assertEquals(
++            ResultsDateWindow("1990-01-01", "1995-12-31", isEmpty = false),
++            refinement(ResultsYearPreset.DECADE_1990S).discoverDateWindow(filters, year),
++        )
++    }
++
++    @Test
++    fun `the refined dates and sort reach the Discover query`() {
++        val source = CollectionSource(
++            provider = "tmdb",
++            tmdbSourceType = TmdbCollectionSourceType.DISCOVER.name,
++            mediaType = TmdbCollectionMediaType.TV.name,
++            sortBy = TmdbCollectionSort.POPULAR_DESC.value,
++        )
++        val r = refinement(ResultsYearPreset.DECADE_2010S, sort = ResultsSort.RELEASE_DATE)
++        val window = r.discoverDateWindow(source.filters, year)
++        val refined = source.copy(
++            sortBy = r.tmdbSortOverride(TmdbCollectionMediaType.TV),
++            filters = TmdbCollectionFilters(releaseDateGte = window.gte, releaseDateLte = window.lte),
++        )
++        val query = TmdbCollectionSourceResolver.buildDiscoverQuery(
++            source = refined,
++            sourceType = TmdbCollectionSourceType.DISCOVER,
++            mediaType = TmdbCollectionMediaType.TV,
++            language = "en-US",
++            page = 2,
++            filters = refined.filters ?: TmdbCollectionFilters(),
++        )
++        assertEquals("first_air_date.desc", query["sort_by"])
++        assertEquals("2010-01-01", query["first_air_date.gte"])
++        assertEquals("2019-12-31", query["first_air_date.lte"])
++        assertEquals("2", query["page"])
++    }
++
++    private val today = "2026-11-28"
++
++    private fun discover(
++        r: ResultsRefinement,
++        filters: TmdbCollectionFilters? = null,
++        mediaType: TmdbCollectionMediaType = TmdbCollectionMediaType.MOVIE,
++        sourceSort: String? = TmdbCollectionSort.POPULAR_DESC.value,
++    ): TmdbCollectionFilters? = r.discoverFilters(
++        filters = filters,
++        mediaType = mediaType,
++        effectiveSort = r.effectiveDiscoverSort(sourceSort, mediaType),
++        currentYear = year,
++        todayIsoDate = today,
++    )
++
++    @Test
++    fun `the effective Discover sort is the override, else the source's own`() {
++        assertEquals("vote_count.desc", refinement(sort = ResultsSort.VOTE_COUNT).effectiveDiscoverSort("popularity.desc", TmdbCollectionMediaType.MOVIE))
++        assertEquals("popularity.desc", refinement(ResultsYearPreset.DECADE_1990S).effectiveDiscoverSort("popularity.desc", TmdbCollectionMediaType.MOVIE))
++        assertNull(refinement(ResultsYearPreset.DECADE_1990S).effectiveDiscoverSort(null, TmdbCollectionMediaType.MOVIE))
++    }
++
++    @Test
++    fun `a rating sort gets a vote floor of 300 for movies and 100 for TV`() {
++        val rating = refinement(sort = ResultsSort.RATING)
++        assertEquals(300, discover(rating)?.voteCountGte)
++        assertEquals(100, discover(rating, mediaType = TmdbCollectionMediaType.TV)?.voteCountGte)
++        assertEquals(300, discover(rating, TmdbCollectionFilters(voteCountGte = 50))?.voteCountGte, "a lower floor is raised")
++    }
++
++    @Test
++    fun `a rating floor never lowers the folder's own higher floor`() {
++        val rating = refinement(sort = ResultsSort.RATING)
++        assertEquals(1000, discover(rating, TmdbCollectionFilters(voteCountGte = 1000))?.voteCountGte)
++        assertEquals(
++            500,
++            discover(rating, TmdbCollectionFilters(voteCountGte = 500), mediaType = TmdbCollectionMediaType.TV)?.voteCountGte,
++        )
++    }
++
++    @Test
++    fun `the source's own rating sort under a year filter also gets the floor`() {
++        val filters = discover(refinement(ResultsYearPreset.DECADE_1990S), sourceSort = TmdbCollectionSort.VOTE_AVERAGE_DESC.value)
++        assertEquals(300, filters?.voteCountGte)
++    }
++
++    @Test
++    fun `other sorts leave the vote floor alone`() {
++        assertNull(discover(refinement(sort = ResultsSort.POPULARITY))?.voteCountGte)
++        assertEquals(42, discover(refinement(sort = ResultsSort.VOTE_COUNT), TmdbCollectionFilters(voteCountGte = 42))?.voteCountGte)
++    }
++
++    @Test
++    fun `a release-date sort with no upper bound is capped at today`() {
++        val release = refinement(sort = ResultsSort.RELEASE_DATE)
++        assertEquals(today, discover(release)?.releaseDateLte)
++        assertEquals(today, discover(release, mediaType = TmdbCollectionMediaType.TV)?.releaseDateLte)
++        assertEquals(
++            today,
++            discover(refinement(ResultsYearPreset.CUSTOM, from = 2000, sort = ResultsSort.RELEASE_DATE))?.releaseDateLte,
++        )
++        assertEquals("2000-01-01", discover(refinement(ResultsYearPreset.CUSTOM, from = 2000, sort = ResultsSort.RELEASE_DATE))?.releaseDateGte)
++    }
++
++    @Test
++    fun `a release-date sort keeps an existing upper bound`() {
++        val release = refinement(ResultsYearPreset.DECADE_1990S, sort = ResultsSort.RELEASE_DATE)
++        assertEquals("1999-12-31", discover(release)?.releaseDateLte)
++        val folderUpper = TmdbCollectionFilters(releaseDateLte = "2010-06-30")
++        assertEquals("2010-06-30", discover(refinement(sort = ResultsSort.RELEASE_DATE), folderUpper)?.releaseDateLte)
++    }
++
++    @Test
++    fun `other sorts are not capped at today`() {
++        assertNull(discover(refinement(sort = ResultsSort.POPULARITY))?.releaseDateLte)
++        assertNull(discover(refinement(sort = ResultsSort.RATING))?.releaseDateLte)
++    }
++
++    @Test
++    fun `a range wholly after today with a release-date sort matches nothing`() {
++        assertNull(discover(refinement(ResultsYearPreset.CUSTOM, from = 2030, sort = ResultsSort.RELEASE_DATE)))
++    }
++
++    @Test
++    fun `an empty window gives no filters`() {
++        val nineties = TmdbCollectionFilters(releaseDateGte = "1990-01-01", releaseDateLte = "1999-12-31")
++        assertNull(discover(refinement(ResultsYearPreset.DECADE_2010S), nineties))
++    }
++
++    @Test
++    fun `the merged filters keep the source's other fields`() {
++        val own = TmdbCollectionFilters(withGenres = "28", withOriginalLanguage = "ja")
++        val merged = discover(refinement(ResultsYearPreset.DECADE_2000S, sort = ResultsSort.RATING), own)
++        assertEquals("28", merged?.withGenres)
++        assertEquals("ja", merged?.withOriginalLanguage)
++        assertEquals("2000-01-01", merged?.releaseDateGte)
++        assertEquals("2009-12-31", merged?.releaseDateLte)
++        assertEquals(300, merged?.voteCountGte)
++    }
++
++    @Test
++    fun `discover-like source types are DISCOVER, COMPANY and NETWORK, with DISCOVER the fallback`() {
++        fun tmdb(type: String?) = CollectionSource(provider = "tmdb", tmdbSourceType = type)
++        assertTrue(tmdb("DISCOVER").isTmdbDiscoverLike())
++        assertTrue(tmdb("company").isTmdbDiscoverLike())
++        assertTrue(tmdb("NETWORK").isTmdbDiscoverLike())
++        assertTrue(tmdb(null).isTmdbDiscoverLike())
++        assertTrue(tmdb("garbage").isTmdbDiscoverLike())
++        assertFalse(tmdb("LIST").isTmdbDiscoverLike())
++        assertFalse(tmdb("COLLECTION").isTmdbDiscoverLike())
++        assertFalse(tmdb("PERSON").isTmdbDiscoverLike())
++        assertFalse(tmdb("DIRECTOR").isTmdbDiscoverLike())
++    }
++
++    // endregion
++}
