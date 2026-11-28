@@ -106,6 +106,8 @@ workflows:
           git -C NuvioMobile apply "$PWD/scaffolding/live-stream-internal-player.patch"
           git -C NuvioMobile apply --check "$PWD/scaffolding/top-shelf-carousel.patch"
           git -C NuvioMobile apply "$PWD/scaffolding/top-shelf-carousel.patch"
+          git -C NuvioMobile apply --check "$PWD/scaffolding/trakt-public-client.patch"
+          git -C NuvioMobile apply "$PWD/scaffolding/trakt-public-client.patch"
           command -v cmake >/dev/null || brew install cmake
           java -version 2>&1 | head -1
           # quickjs-kt expects Xcode output in <cfg>-<sdk>/ (e.g. Debug-appletvos/). The CMake on these Macs
