@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..edbc57e
+index 0000000..ad84a85
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,319 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -142,8 +142,9 @@ index 0000000..edbc57e
 +
 +        let guest = app.buttons["Continue as Guest"]
 +        let addProfile = app.buttons["Add Profile"]
-+        // The profile this test creates (empty name → "Profile"); "Add Profile" does not begin with it.
-+        let profileTile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Profile'")).firstMatch
++        // The profile this test creates (empty name → "Profile"). Its tile's label also carries the
++        // avatar letter and the PRIMARY badge (run 2 on Codemagic: a BEGINSWITH match missed it).
++        let profileTile = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Profile' AND NOT (label CONTAINS 'Add Profile')")).firstMatch
 +        let hero = { app.descendants(matching: .any)[probeId].firstMatch }
 +        _ = poll(90) { guest.exists || addProfile.exists || hero().exists }
 +        if guest.exists {
