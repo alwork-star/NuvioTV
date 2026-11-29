@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..ad84a85
+index 0000000..2358ad9
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,381 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -34,7 +34,7 @@ index 0000000..ad84a85
 +    /// The Edit control's identifiers across layouts and tabs (`gridControls`, `FolderEditControls`).
 +    private static let editIds: Set<String> = ["folder.editFilters", "folder.editMenu", "folder.goBack"]
 +
-+    override func setUpWithError() throws { continueAfterFailure = false }
++    override func setUpWithError() throws { continueAfterFailure = true }
 +
 +    // MARK: - Helpers
 +
@@ -316,7 +316,69 @@ index 0000000..ad84a85
 +        XCTAssertEqual(back1, "results.sort", "[\(tag)] Left from Edit did not land on Sort")
 +        XCTAssertEqual(back2, "results.year", "[\(tag)] Left from Sort did not land on Year")
 +        shot("\(tag)-left-walk-end")
++
++        // 6. The device state of 2026-11-28 (build 168): Year "This year" and Sort "Rating" picked
++        // from their menus, so Reset shows. The device's stuck Right was in this state; the
++        // default-state walk above passed on the simulator without any fix.
++        guard pick(app, tag: tag, pill: "results.year", option: "This year") else { return }
++        remote.press(.right)
++        pause(1.2)
++        let afterYearPick = focusName(app)
++        note("[\(tag)] Right after picking a Year: \(afterYearPick) | \(focusDump(app))")
++        shot("\(tag)-right-after-year-pick")
++        XCTAssertEqual(afterYearPick, "results.sort", "[\(tag)] Right from Year (after picking This year) did not land on Sort")
++        guard afterYearPick == "results.sort" else { return }
++        guard pick(app, tag: tag, pill: "results.sort", option: "Rating") else { return }
++
++        var refined = [focusName(app)]
++        for _ in 0..<4 {
++            if Self.editIds.contains(refined.last ?? "") { break }
++            remote.press(.right)
++            pause(1.2)
++            refined.append(focusName(app))
++        }
++        note("[\(tag)] Right walk after Year + Sort picks: \(refined.joined(separator: " > ")) | \(focusDump(app))")
++        shot("\(tag)-refined-right-walk-end")
++        XCTAssertEqual(refined.first, "results.sort", "[\(tag)] focus did not return to Sort after its menu closed: \(refined)")
++        XCTAssertTrue(refined.count >= 3 && refined[1] == "results.reset" && Self.editIds.contains(refined[2]),
++                      "[\(tag)] Right from Sort did not walk Reset then Edit: \(refined)")
++        var leftBack = [String]()
++        for _ in 0..<3 {
++            remote.press(.left)
++            pause(1.2)
++            leftBack.append(focusName(app))
++        }
++        note("[\(tag)] Left walk after picks: \(leftBack.joined(separator: " > "))")
++        XCTAssertEqual(leftBack, ["results.reset", "results.sort", "results.year"], "[\(tag)] Left walk after picks")
 +        app.terminate()
++    }
++
++    /// Opens a pill's menu (focus must be on the pill), moves to `option` and picks it. Records
++    /// where focus lands when the menu closes.
++    private func pick(_ app: XCUIApplication, tag: String, pill: String, option: String) -> Bool {
++        guard focusName(app) == pill else {
++            XCTFail("[\(tag)] expected focus on \(pill) before opening it, have \(focusName(app))")
++            return false
++        }
++        remote.press(.select)
++        pause(1.5)
++        let item = app.buttons[option].firstMatch
++        guard item.waitForExistence(timeout: 5) else {
++            shot("\(tag)-\(pill)-menu")
++            XCTFail("[\(tag)] the \(pill) menu never showed \"\(option)\" (focused: \(focusDump(app)))")
++            return false
++        }
++        for _ in 0..<12 where !item.hasFocus { remote.press(.down); pause(0.6) }
++        guard item.hasFocus else {
++            shot("\(tag)-\(pill)-menu-focus")
++            XCTFail("[\(tag)] \"\(option)\" never took focus in the \(pill) menu (focused: \(focusDump(app)))")
++            return false
++        }
++        remote.press(.select)
++        pause(4) // the menu closes and the grid reloads under the new refinement
++        note("[\(tag)] picked \(option) in \(pill); focus now \(focusName(app)) | \(focusDump(app))")
++        shot("\(tag)-after-\(pill)-pick")
++        return true
 +    }
 +
 +    func testClassicGridControlRowWalk() { walkControlRow(stage: false) }
