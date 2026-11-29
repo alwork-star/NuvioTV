@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..2358ad9
+index 0000000..a228e67
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,387 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -362,14 +362,20 @@ index 0000000..2358ad9
 +        }
 +        remote.press(.select)
 +        pause(1.5)
-+        let item = app.buttons[option].firstMatch
++        // The menu's rows are `Other` elements inside focusable `Cell`s (run 4's tree), not buttons:
++        // find the row by its label and read focus as "a focused node holds the row's centre".
++        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", option)).firstMatch
 +        guard item.waitForExistence(timeout: 5) else {
 +            shot("\(tag)-\(pill)-menu")
 +            XCTFail("[\(tag)] the \(pill) menu never showed \"\(option)\" (focused: \(focusDump(app)))")
 +            return false
 +        }
-+        for _ in 0..<12 where !item.hasFocus { remote.press(.down); pause(0.6) }
-+        guard item.hasFocus else {
++        let itemFocused = { () -> Bool in
++            let c = CGPoint(x: item.frame.midX, y: item.frame.midY)
++            return self.focusedNodes(app).contains { $0.frame.width > 20 && $0.frame.insetBy(dx: -2, dy: -2).contains(c) }
++        }
++        for _ in 0..<12 where !itemFocused() { remote.press(.down); pause(0.6) }
++        guard itemFocused() else {
 +            shot("\(tag)-\(pill)-menu-focus")
 +            XCTFail("[\(tag)] \"\(option)\" never took focus in the \(pill) menu (focused: \(focusDump(app)))")
 +            return false
