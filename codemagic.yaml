@@ -233,7 +233,7 @@ workflows:
       vars:
         APP_BUNDLE_ID: com.adamle.nuviotv
         APPLE_TEAM_ID: 797U56LQ33
-        TEST_CLASSES: "LiveStreamRoutingTests FirstPlayAutoPlayControllerTests"  # space-separated NuvioTVTests classes to run ("" skips the unit step)
+        TEST_CLASSES: "LiveStreamRoutingTests FirstPlayAutoPlayControllerTests"  # space-separated NuvioTVTests classes to run ("none" skips the unit step)
         # UI_GATE_CLASSES: space-separated NuvioTVUITests classes, set per run (unset skips the UI step)
       java: 17
       xcode: 27.0
@@ -243,7 +243,7 @@ workflows:
         script: bash scripts/codemagic/prepare.sh
       - name: Unit tests on a tvOS simulator
         script: |
-          [ -n "${TEST_CLASSES:-}" ] || { echo "No unit test classes set; skipped"; exit 0; }
+          [ -n "${TEST_CLASSES:-}" ] && [ "$TEST_CLASSES" != "none" ] || { echo "No unit test classes set; skipped"; exit 0; }
           cd NuvioMobile
           SIM=$(xcrun simctl list devices available | grep -E "Apple TV 4K" | grep -oE "[0-9A-F-]{36}" | head -1)
           [ -n "$SIM" ] || { xcrun simctl list devices available; echo "no Apple TV simulator" >&2; exit 1; }
