@@ -170,7 +170,7 @@ workflows:
         script: |
           # Build 168 shipped a header row whose Right press did nothing; no remote had ever been
           # pressed on it. These UI classes run the app as a fresh guest and drive the remote.
-          [ -n "$UI_GATE_CLASSES" ] || { echo "No UI test classes set; skipped"; exit 0; }
+          [ -n "${UI_GATE_CLASSES:-}" ] || { echo "No UI test classes set; skipped"; exit 0; }
           cd NuvioMobile
           SIM=$(xcrun simctl list devices available | grep -E "Apple TV 4K" | grep -oE "[0-9A-F-]{36}" | head -1)
           [ -n "$SIM" ] || { xcrun simctl list devices available; echo "no Apple TV simulator" >&2; exit 1; }
@@ -234,7 +234,7 @@ workflows:
         APP_BUNDLE_ID: com.adamle.nuviotv
         APPLE_TEAM_ID: 797U56LQ33
         TEST_CLASSES: "LiveStreamRoutingTests FirstPlayAutoPlayControllerTests"  # space-separated NuvioTVTests classes to run ("" skips the unit step)
-        UI_GATE_CLASSES: ""                # space-separated NuvioTVUITests classes ("" skips the UI step)
+        # UI_GATE_CLASSES: space-separated NuvioTVUITests classes, set per run (unset skips the UI step)
       java: 17
       xcode: 27.0
     scripts:
@@ -243,7 +243,7 @@ workflows:
         script: bash scripts/codemagic/prepare.sh
       - name: Unit tests on a tvOS simulator
         script: |
-          [ -n "$TEST_CLASSES" ] || { echo "No unit test classes set; skipped"; exit 0; }
+          [ -n "${TEST_CLASSES:-}" ] || { echo "No unit test classes set; skipped"; exit 0; }
           cd NuvioMobile
           SIM=$(xcrun simctl list devices available | grep -E "Apple TV 4K" | grep -oE "[0-9A-F-]{36}" | head -1)
           [ -n "$SIM" ] || { xcrun simctl list devices available; echo "no Apple TV simulator" >&2; exit 1; }
