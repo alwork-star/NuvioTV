@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..a228e67
+index 0000000..2ffe0b4
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,396 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -297,25 +297,29 @@ index 0000000..a228e67
 +            XCTFail("[\(tag)] Right never reached the Year pill: \(walk)")
 +            return
 +        }
-+        XCTAssertEqual(walk.count > yi + 1 ? walk[yi + 1] : "-", "results.sort", "[\(tag)] Right from Year did not land on Sort: \(walk)")
-+        XCTAssertTrue(walk.count > yi + 2 && Self.editIds.contains(walk[yi + 2]),
-+                      "[\(tag)] Right from Sort did not land on the Edit control: \(walk)")
++        // Reset shows when a refinement is already on (it is stored per profile, so a previous run
++        // can leave one): Year, Sort, [Reset], Edit.
++        let hasReset = walk.contains("results.reset")
++        let expected = ["results.year", "results.sort"] + (hasReset ? ["results.reset"] : [])
++        XCTAssertEqual(Array(walk.dropFirst(yi).prefix(expected.count)), expected, "[\(tag)] Right walk from Year: \(walk)")
++        XCTAssertTrue(walk.count > yi + expected.count && Self.editIds.contains(walk[yi + expected.count]),
++                      "[\(tag)] Right walk did not end on the Edit control: \(walk)")
 +        for (a, b) in zip(walk, walk.dropFirst()) where a == b {
 +            XCTFail("[\(tag)] a Right press did not move focus (stuck on \(a)): \(walk)")
 +            break
 +        }
 +
-+        // 5. Left back: Edit → Sort → Year.
-+        remote.press(.left)
-+        pause(1.2)
-+        let back1 = focusName(app)
-+        remote.press(.left)
-+        pause(1.2)
-+        let back2 = focusName(app)
-+        note("[\(tag)] Left walk: \(back1) > \(back2)")
-+        XCTAssertEqual(back1, "results.sort", "[\(tag)] Left from Edit did not land on Sort")
-+        XCTAssertEqual(back2, "results.year", "[\(tag)] Left from Sort did not land on Year")
++        // 5. Left back to Year, one control per press.
++        var back = [String]()
++        for _ in expected {
++            remote.press(.left)
++            pause(1.2)
++            back.append(focusName(app))
++        }
++        note("[\(tag)] Left walk: \(back.joined(separator: " > "))")
++        XCTAssertEqual(back, Array(expected.reversed()), "[\(tag)] Left walk back to Year")
 +        shot("\(tag)-left-walk-end")
++        guard back.last == "results.year" else { return }
 +
 +        // 6. The device state of 2026-11-28 (build 168): Year "This year" and Sort "Rating" picked
 +        // from their menus, so Reset shows. The device's stuck Right was in this state; the
@@ -350,6 +354,11 @@ index 0000000..a228e67
 +        }
 +        note("[\(tag)] Left walk after picks: \(leftBack.joined(separator: " > "))")
 +        XCTAssertEqual(leftBack, ["results.reset", "results.sort", "results.year"], "[\(tag)] Left walk after picks")
++        // Leave the profile as found: Right twice to Reset, Select.
++        if leftBack.last == "results.year" {
++            press(.right, times: 2, gap: 1.2)
++            if focusName(app) == "results.reset" { remote.press(.select); pause(3) }
++        }
 +        app.terminate()
 +    }
 +
