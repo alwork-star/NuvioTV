@@ -1,0 +1,329 @@
+diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
+new file mode 100644
+index 0000000..a379259
+--- /dev/null
++++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
+@@ -0,0 +1,323 @@
++import XCTest
++
++/// The folder Grid page's header control row, driven with the remote the way a viewer does:
++/// results load, Up reaches the row, Right walks Year → Sort → the Edit control one press at a
++/// time, Left walks back, and the row sits under the folder title (never on it).
++///
++/// Why (device 2026-11-28, build 168, Top Rated): Right on the Year pill did nothing, because the
++/// row sits above its ScrollView's viewport (`ControlRowMoveFallback`), and 168 had shipped the row
++/// move without one remote press on a simulator. This class is the pre-upload gate in the Codemagic
++/// TestFlight workflow: it runs on a FRESH simulator as a guest, so it carries its own onboarding
++/// (Welcome → Continue as Guest → the profile picker's default tile) and needs no fixture.
++///
++/// Seed: Cinemeta "top" movies plus one TMDB Discover source (the house `editSeed` shape), so the
++/// All tab has an Edit control in both layouts (Classic: the All-tab Edit Filters menu; Stage: the
++/// Edit menu). Applied through the guest-only `-debug.collectionsSeedJsonB64` knob. Results only
++/// need Cinemeta.
++///
++/// Helpers are this file's own (the harness's duplication rule).
++final class ResultsRefinementFocusUITests: XCTestCase {
++
++    let remote = XCUIRemote.shared
++
++    private static let folderTitle = "ZZRefineFocusFolder"
++    private static let seed = """
++    [{"id":"zzrefine-collection","title":"ZZRefineFocus","pinToTop":true,"showAllTab":true,"folders":[{"id":"zzrefine-folder","title":"\(folderTitle)","hideTitle":false,"heroBackdropUrl":"https://images.metahub.space/background/medium/tt0111161/img","sources":[{"provider":"addon","addonId":"com.linvo.cinemeta","type":"movie","catalogId":"top"},{"provider":"tmdb","tmdbSourceType":"DISCOVER","mediaType":"movie","title":"Discover Movies","sortBy":"popularity.desc"}]}]}]
++    """
++
++    /// The Edit control's identifiers across layouts and tabs (`gridControls`, `FolderEditControls`).
++    private static let editIds: Set<String> = ["folder.editFilters", "folder.editMenu", "folder.goBack"]
++
++    override func setUpWithError() throws { continueAfterFailure = false }
++
++    // MARK: - Helpers
++
++    private func pause(_ s: TimeInterval) { Thread.sleep(forTimeInterval: s) }
++
++    private func shot(_ name: String) {
++        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
++        a.name = name
++        a.lifetime = .keepAlways
++        add(a)
++    }
++
++    private func note(_ text: String) {
++        print("[ResultsRefinementFocusUITests] \(text)")
++        let a = XCTAttachment(string: text)
++        a.lifetime = .keepAlways
++        add(a)
++    }
++
++    private func poll(_ timeout: TimeInterval, step: TimeInterval = 0.3, _ c: () -> Bool) -> Bool {
++        let end = Date().addingTimeInterval(timeout)
++        while Date() < end { if c() { return true }; pause(step) }
++        return c()
++    }
++
++    private static func token(_ line: String, _ key: String) -> String? {
++        for part in line.split(separator: " ") {
++            let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
++            if pair.count == 2, pair[0] == Substring(key) { return String(pair[1]) }
++        }
++        return nil
++    }
++
++    private func label(_ app: XCUIApplication, _ id: String) -> String {
++        let e = app.descendants(matching: .any)[id].firstMatch
++        return e.exists ? e.label : ""
++    }
++
++    private func focused(_ app: XCUIApplication) -> XCUIElement {
++        app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
++    }
++
++    private struct FocusNode { let identifier: String; let label: String; let frame: CGRect }
++
++    /// Every `hasFocus` node in one snapshot (`CollectionHeaderUITests.focusedNodes`).
++    private func focusedNodes(_ app: XCUIApplication) -> [FocusNode] {
++        guard let root = try? app.snapshot() else { return [] }
++        var out: [FocusNode] = []
++        func walk(_ node: XCUIElementSnapshot) {
++            if node.hasFocus { out.append(FocusNode(identifier: node.identifier, label: node.label, frame: node.frame)) }
++            node.children.forEach(walk)
++        }
++        walk(root)
++        return out
++    }
++
++    /// The controls the walk names, by identifier. A `Menu`'s identifier sits on a container, not
++    /// on the focused pill (`CollectionHeaderUITests.controlHasFocus`), so focus is matched by frame.
++    private static let namedControls = ["results.year", "results.sort", "results.reset"] + editIds.sorted()
++
++    /// The focused control's name: a named control whose frame holds the focused node's centre (or
++    /// whose identifier the node carries), else `label:<label>` (the tab chips), else "-".
++    private func focusName(_ app: XCUIApplication) -> String {
++        let nodes = focusedNodes(app)
++        guard !nodes.isEmpty else { return "-" }
++        for id in Self.namedControls {
++            if nodes.contains(where: { $0.identifier == id }) { return id }
++            let e = app.descendants(matching: .any)[id].firstMatch
++            guard e.exists else { continue }
++            let f = e.frame.insetBy(dx: -6, dy: -6)
++            if nodes.contains(where: { $0.frame.width > 20 && f.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }) {
++                return id
++            }
++        }
++        let leaf = nodes.last!
++        return leaf.identifier.isEmpty ? "label:\(leaf.label)" : leaf.identifier
++    }
++
++    /// Every focused node, for the log: what the engine actually holds after a press.
++    private func focusDump(_ app: XCUIApplication) -> String {
++        focusedNodes(app).map { "\($0.identifier)|\($0.label)|\(Int($0.frame.minX)),\(Int($0.frame.minY)),\(Int($0.frame.width))x\(Int($0.frame.height))" }
++            .joined(separator: " ; ")
++    }
++
++    private func press(_ b: XCUIRemote.Button, times: Int, gap: TimeInterval) {
++        for _ in 0..<times { remote.press(b); pause(gap) }
++    }
++
++    /// Fresh simulator: Welcome → Continue as Guest → the picker's default (first) profile → Home,
++    /// with the seed, then Down to the seeded folder tile and Select. Nil (after failing) when any
++    /// step never shows.
++    private func openFolder(stage: Bool) -> XCUIApplication? {
++        let tag = stage ? "stage" : "classic"
++        let probeId = stage ? "debug_stage" : "debug_hero"
++        var args = stage
++            ? ["-home_layout", "stage", "-folder_layout_default", "grid", "-sidebar_style", "tabs",
++               "-debug.homeScrollProbe", "YES", "-home_upcoming_row_enabled", "NO"]
++            : ["-home_layout", "classic", "-folder_layout_default_classic", "grid", "-sidebar_style", "tabs"]
++        args += ["-inline_trailers_enabled", "NO", "-debug.posterSizeOverride", "medium", "-debug.posterHideTitles", "NO",
++                 "-collection_header_style", "standard",
++                 "-debug.collectionsSeedJsonB64", Data(Self.seed.utf8).base64EncodedString()]
++        let app = XCUIApplication()
++        app.launchArguments = args
++        app.launch()
++
++        let guest = app.buttons["Continue as Guest"]
++        let addProfile = app.buttons["Add Profile"]
++        let profileTile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Guest'")).firstMatch
++        let hero = { app.descendants(matching: .any)[probeId].firstMatch }
++        _ = poll(90) { guest.exists || addProfile.exists || hero().exists }
++        if guest.exists {
++            // Welcome (`GuestTrailerRevealScratchTests`' fixed-press recipe): Down out of the QR
++            // card into the pill row (Sign In with Email · Create Account · Continue as Guest ·
++            // Connect to a Server), clamp Left, then Right until Continue as Guest holds focus.
++            press(.down, times: 2, gap: 0.6)
++            press(.left, times: 4, gap: 0.5)
++            for _ in 0..<4 where !guest.hasFocus { remote.press(.right); pause(0.6) }
++            guard guest.hasFocus else {
++                shot("\(tag)-welcome")
++                XCTFail("[\(tag)] Continue as Guest never took focus (focused: \(focusDump(app)))")
++                return nil
++            }
++            remote.press(.select)
++            _ = poll(60) { addProfile.exists || hero().exists }
++        }
++        if addProfile.exists, !profileTile.exists, !hero().exists {
++            // A brand-new guest has no profile: the picker's only tile is Add Profile. Create
++            // "Guest" (`GuestTrailerRevealScratchTests`' editor recipe), then RELAUNCH: after the
++            // editor cover closes the picker stops taking arrow presses, while a fresh launch's
++            // picker default-focuses the first profile (`ScratchServerSwitchTests`).
++            pause(2)
++            remote.press(.select)
++            pause(4)
++            let nameField = app.textFields.firstMatch
++            guard nameField.waitForExistence(timeout: 10) else {
++                shot("\(tag)-profile-editor")
++                XCTFail("[\(tag)] the Add Profile editor never showed its name field")
++                return nil
++            }
++            press(.up, times: 2, gap: 0.6)
++            remote.press(.select)
++            pause(2)
++            app.typeText("Guest\n")
++            pause(2)
++            let save = app.buttons["Save"]
++            guard save.waitForExistence(timeout: 5) else {
++                shot("\(tag)-profile-save")
++                XCTFail("[\(tag)] the Add Profile editor has no Save button")
++                return nil
++            }
++            for _ in 0..<6 where !save.hasFocus { remote.press(.down); pause(0.6) }
++            guard save.hasFocus else {
++                shot("\(tag)-profile-save-focus")
++                XCTFail("[\(tag)] Save never took focus (focused: \(focusDump(app)))")
++                return nil
++            }
++            remote.press(.select)
++            pause(6)
++            app.terminate()
++            pause(1)
++            app.launch()
++            _ = poll(60) { profileTile.exists || hero().exists }
++        }
++        if profileTile.exists, !hero().exists {
++            pause(2)
++            press(.left, times: 1, gap: 0.6) // no-op from the leftmost (default-focused) tile
++            guard profileTile.hasFocus else {
++                shot("\(tag)-picker")
++                XCTFail("[\(tag)] the Guest profile tile never took focus (focused: \(focusDump(app)))")
++                return nil
++            }
++            remote.press(.select)
++        }
++        guard poll(90, { hero().exists }) else {
++            shot("\(tag)-no-home")
++            XCTFail("[\(tag)] Home never showed \(probeId)")
++            return nil
++        }
++        pause(12)
++
++        var found = false
++        var last = ""
++        var stalled = 0
++        for _ in 0..<45 {
++            remote.press(.down)
++            pause(0.5)
++            let fitem = Self.token(label(app, probeId), "fitem") ?? ""
++            if fitem.contains("nuvio-folder://") { found = true; break }
++            if fitem == last { stalled += 1 } else { stalled = 0; last = fitem }
++            if stalled >= 6 { break }
++        }
++        guard found else {
++            shot("\(tag)-no-folder-tile")
++            XCTFail("[\(tag)] the seeded folder tile never took focus on Home (seed refused?)")
++            return nil
++        }
++        remote.press(.select)
++        return app
++    }
++
++    /// The whole check for one layout.
++    private func walkControlRow(stage: Bool) {
++        let tag = stage ? "stage" : "classic"
++        guard let app = openFolder(stage: stage) else { return }
++
++        // 1. Results load.
++        let first = app.descendants(matching: .any)["folder_grid_first_tile"]
++        guard first.waitForExistence(timeout: 60) else {
++            shot("\(tag)-no-results")
++            XCTFail("[\(tag)] no results: folder_grid_first_tile never appeared; nothing-here=\(app.staticTexts["Nothing here yet."].exists)")
++            return
++        }
++        pause(2)
++
++        // 2. The row sits under the folder title, not on it.
++        let year = app.descendants(matching: .any)["results.year"].firstMatch
++        // Scoped to the folder page's header: Home's folder tile caption stays in the tree under the push.
++        let title = app.descendants(matching: .any)["folder_header"].staticTexts[Self.folderTitle].firstMatch
++        XCTAssertTrue(year.exists, "[\(tag)] the Year pill is missing")
++        if title.exists, year.exists {
++            note("[\(tag)] title=\(title.frame) year=\(year.frame)")
++            XCTAssertGreaterThanOrEqual(year.frame.minY, title.frame.maxY - 1,
++                                        "[\(tag)] the Year pill overlaps the folder title: title=\(title.frame) year=\(year.frame)")
++        } else {
++            note("[\(tag)] title text not found (logo?): overlap not measured")
++        }
++
++        // 3. Up from the grid reaches the control row (a tab chip or a pill).
++        var reached = false
++        for _ in 0..<4 {
++            remote.press(.up)
++            pause(1)
++            // A pill / Edit by frame, or a tab chip by the header state's `chip=` token (a poster's
++            // label would otherwise read like a chip's).
++            let chip = Self.token(label(app, "folder_header_state"), "chip") ?? "-"
++            if Self.namedControls.contains(focusName(app)) || chip != "-" { reached = true; break }
++        }
++        guard reached else {
++            shot("\(tag)-up-failed")
++            XCTFail("[\(tag)] Up from the grid never reached the control row (focused: \(focusName(app)))")
++            return
++        }
++
++        // 4. Right, one press at a time, until the Edit control. Every press must move exactly one
++        // control: the walk must read Year, then Sort, then Edit, with no repeat and no skip.
++        var walk = [focusName(app)]
++        var dumps = [focusDump(app)]
++        for _ in 0..<8 {
++            if Self.editIds.contains(walk.last ?? "") { break }
++            remote.press(.right)
++            pause(1.2) // past the fallback's consumed window (0.3 s) with headroom
++            walk.append(focusName(app))
++            dumps.append(focusDump(app))
++        }
++        note("[\(tag)] Right walk: \(walk.joined(separator: " > "))")
++        note("[\(tag)] Right walk focused nodes:\n" + dumps.enumerated().map { "  \($0.offset): \($0.element)" }.joined(separator: "\n"))
++        for id in Self.namedControls {
++            let e = app.descendants(matching: .any)[id].firstMatch
++            if e.exists { note("[\(tag)] frame \(id) = \(e.frame) enabled=\(e.isEnabled)") }
++        }
++        note("[\(tag)] header state: \(label(app, "folder_header_state")) | geometry: \(label(app, "folder_grid_geometry"))")
++        shot("\(tag)-right-walk-end")
++        guard let yi = walk.firstIndex(of: "results.year") else {
++            XCTFail("[\(tag)] Right never reached the Year pill: \(walk)")
++            return
++        }
++        XCTAssertEqual(walk.count > yi + 1 ? walk[yi + 1] : "-", "results.sort", "[\(tag)] Right from Year did not land on Sort: \(walk)")
++        XCTAssertTrue(walk.count > yi + 2 && Self.editIds.contains(walk[yi + 2]),
++                      "[\(tag)] Right from Sort did not land on the Edit control: \(walk)")
++        for (a, b) in zip(walk, walk.dropFirst()) where a == b {
++            XCTFail("[\(tag)] a Right press did not move focus (stuck on \(a)): \(walk)")
++            break
++        }
++
++        // 5. Left back: Edit → Sort → Year.
++        remote.press(.left)
++        pause(1.2)
++        let back1 = focusName(app)
++        remote.press(.left)
++        pause(1.2)
++        let back2 = focusName(app)
++        note("[\(tag)] Left walk: \(back1) > \(back2)")
++        XCTAssertEqual(back1, "results.sort", "[\(tag)] Left from Edit did not land on Sort")
++        XCTAssertEqual(back2, "results.year", "[\(tag)] Left from Sort did not land on Year")
++        shot("\(tag)-left-walk-end")
++        app.terminate()
++    }
++
++    func testClassicGridControlRowWalk() { walkControlRow(stage: false) }
++
++    func testStageGridControlRowWalk() { walkControlRow(stage: true) }
++}

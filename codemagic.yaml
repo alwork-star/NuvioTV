@@ -3,7 +3,7 @@
 workflows:
   nuviotv-testflight:
     name: NuvioTV to TestFlight
-    max_build_duration: 60
+    max_build_duration: 80                 # ~22 min build + the simulator compile and remote test
     instance_type: mac_mini_m2
     integrations:
       app_store_connect: Chorus            # the team's existing App Store Connect API integration (same Apple account)
@@ -13,6 +13,7 @@ workflows:
       vars:
         APP_BUNDLE_ID: com.adamle.nuviotv
         APPLE_TEAM_ID: 797U56LQ33
+        UI_GATE_CLASSES: "ResultsRefinementFocusUITests"  # space-separated NuvioTVUITests classes the pre-upload gate runs
       java: 17
       xcode: 27.0                          # AetherEngine requires Xcode 27 (Swift 6.4); Xcode 26 is best-effort upstream
     scripts:
@@ -112,6 +113,15 @@ workflows:
           git -C NuvioMobile apply "$PWD/scaffolding/results-refinement.patch"
           git -C NuvioMobile apply --check "$PWD/scaffolding/results-tuning.patch"
           git -C NuvioMobile apply "$PWD/scaffolding/results-tuning.patch"
+          # The on-screen remote tests the pre-upload gate runs (UI_GATE_CLASSES).
+          git -C NuvioMobile apply --check "$PWD/scaffolding/ui-gate-tests.patch"
+          git -C NuvioMobile apply "$PWD/scaffolding/ui-gate-tests.patch"
+          # Folder header row Left / Right (Right on Year did nothing in 168). FOCUS_FIX=0 builds
+          # without it, for a simulator run that shows the unfixed behaviour.
+          if [ "${FOCUS_FIX:-1}" = "1" ]; then
+            git -C NuvioMobile apply --check "$PWD/scaffolding/control-row-focus.patch"
+            git -C NuvioMobile apply "$PWD/scaffolding/control-row-focus.patch"
+          fi
           command -v cmake >/dev/null || brew install cmake
           java -version 2>&1 | head -1
           # quickjs-kt expects Xcode output in <cfg>-<sdk>/ (e.g. Debug-appletvos/). The CMake on these Macs
@@ -155,6 +165,32 @@ workflows:
           # tvOS compile. A wrong tag would silently break add-ons that use AES-GCM.
           cd NuvioMobile
           ./gradlew --no-daemon :shared:jvmTest --tests '*AesGcm*' --tests '*ResultsRefinement*'
+      - &uigate
+        name: On-screen remote test on a tvOS simulator (nothing uploads if a press lands wrong)
+        script: |
+          # Build 168 shipped a header row whose Right press did nothing; no remote had ever been
+          # pressed on it. These UI classes run the app as a fresh guest and drive the remote.
+          [ -n "$UI_GATE_CLASSES" ] || { echo "No UI test classes set; skipped"; exit 0; }
+          cd NuvioMobile
+          SIM=$(xcrun simctl list devices available | grep -E "Apple TV 4K" | grep -oE "[0-9A-F-]{36}" | head -1)
+          [ -n "$SIM" ] || { xcrun simctl list devices available; echo "no Apple TV simulator" >&2; exit 1; }
+          echo "Simulator $SIM"
+          SPM="$HOME/spm-nuviotv"
+          xcodebuild -resolvePackageDependencies -project iosApp/iosApp.xcodeproj -scheme NuvioTVUITests -clonedSourcePackagesDirPath "$SPM"
+          python3 ../scripts/codemagic/patch-packages.py "$SPM"
+          ONLY=""; for c in $UI_GATE_CLASSES; do ONLY="$ONLY -only-testing:NuvioTVUITests/$c"; done
+          mkdir -p /tmp/xcodebuild_logs
+          set -o pipefail
+          xcodebuild test -project iosApp/iosApp.xcodeproj -scheme NuvioTVUITests \
+            -destination "platform=tvOS Simulator,id=$SIM" $ONLY \
+            -clonedSourcePackagesDirPath "$SPM" -disableAutomaticPackageResolution \
+            -derivedDataPath "$HOME/dd-uitests" -resultBundlePath /tmp/uitests.xcresult \
+            -collect-test-diagnostics never \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/xcodebuild_logs/uitests.log \
+            | grep -E "Test Case|Executed|error:|XCTAssert|\[[A-Za-z]+Tests\]|\*\* TEST" || true
+          # Screenshots and notes for the log reader, pass or fail.
+          (cd /tmp && zip -qry /tmp/xcodebuild_logs/uitests-xcresult.zip uitests.xcresult) || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" /tmp/xcodebuild_logs/uitests.log
       - name: Apply signing
         script: xcode-project use-profiles --project NuvioMobile/iosApp/iosApp.xcodeproj
       - name: Build the tvOS app
@@ -178,6 +214,7 @@ workflows:
     artifacts:
       - NuvioMobile/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
+      - /tmp/xcodebuild_logs/*.zip
     publishing:
       app_store_connect:
         auth: integration
@@ -196,7 +233,8 @@ workflows:
       vars:
         APP_BUNDLE_ID: com.adamle.nuviotv
         APPLE_TEAM_ID: 797U56LQ33
-        TEST_CLASSES: "LiveStreamRoutingTests FirstPlayAutoPlayControllerTests"  # space-separated NuvioTVTests classes to run
+        TEST_CLASSES: "LiveStreamRoutingTests FirstPlayAutoPlayControllerTests"  # space-separated NuvioTVTests classes to run ("" skips the unit step)
+        UI_GATE_CLASSES: ""                # space-separated NuvioTVUITests classes ("" skips the UI step)
       java: 17
       xcode: 27.0
     scripts:
@@ -205,6 +243,7 @@ workflows:
         script: bash scripts/codemagic/prepare.sh
       - name: Unit tests on a tvOS simulator
         script: |
+          [ -n "$TEST_CLASSES" ] || { echo "No unit test classes set; skipped"; exit 0; }
           cd NuvioMobile
           SIM=$(xcrun simctl list devices available | grep -E "Apple TV 4K" | grep -oE "[0-9A-F-]{36}" | head -1)
           [ -n "$SIM" ] || { xcrun simctl list devices available; echo "no Apple TV simulator" >&2; exit 1; }
@@ -220,5 +259,7 @@ workflows:
             -derivedDataPath "$HOME/dd-tests" -collect-test-diagnostics never \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/xcodebuild_logs/tests.log | grep -E "Test Case|Executed|error:|\*\* TEST" || true
           grep -q "\*\* TEST SUCCEEDED \*\*" /tmp/xcodebuild_logs/tests.log
+      - *uigate
     artifacts:
       - /tmp/xcodebuild_logs/*.log
+      - /tmp/xcodebuild_logs/*.zip
