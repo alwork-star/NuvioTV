@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..a379259
+index 0000000..edbc57e
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,318 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -142,7 +142,8 @@ index 0000000..a379259
 +
 +        let guest = app.buttons["Continue as Guest"]
 +        let addProfile = app.buttons["Add Profile"]
-+        let profileTile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Guest'")).firstMatch
++        // The profile this test creates (empty name → "Profile"); "Add Profile" does not begin with it.
++        let profileTile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Profile'")).firstMatch
 +        let hero = { app.descendants(matching: .any)[probeId].firstMatch }
 +        _ = poll(90) { guest.exists || addProfile.exists || hero().exists }
 +        if guest.exists {
@@ -160,25 +161,19 @@ index 0000000..a379259
 +            remote.press(.select)
 +            _ = poll(60) { addProfile.exists || hero().exists }
 +        }
++        // The picker draws Add Profile and the profile tiles together, but give a restored guest's
++        // tiles (the second test in a run) a moment, so no extra profile is ever created.
++        pause(3)
 +        if addProfile.exists, !profileTile.exists, !hero().exists {
-+            // A brand-new guest has no profile: the picker's only tile is Add Profile. Create
-+            // "Guest" (`GuestTrailerRevealScratchTests`' editor recipe), then RELAUNCH: after the
++            // A brand-new guest has no profile: the picker's only tile is Add Profile. Create one
++            // and RELAUNCH: after the
 +            // editor cover closes the picker stops taking arrow presses, while a fresh launch's
 +            // picker default-focuses the first profile (`ScratchServerSwitchTests`).
 +            pause(2)
 +            remote.press(.select)
 +            pause(4)
-+            let nameField = app.textFields.firstMatch
-+            guard nameField.waitForExistence(timeout: 10) else {
-+                shot("\(tag)-profile-editor")
-+                XCTFail("[\(tag)] the Add Profile editor never showed its name field")
-+                return nil
-+            }
-+            press(.up, times: 2, gap: 0.6)
-+            remote.press(.select)
-+            pause(2)
-+            app.typeText("Guest\n")
-+            pause(2)
++            // No keyboard: an empty name saves as "Profile" (`ProfileEditView.save`). Run 1 on
++            // Codemagic typed a name, and the keyboard's "done" kept focus, so Save was never reached.
 +            let save = app.buttons["Save"]
 +            guard save.waitForExistence(timeout: 5) else {
 +                shot("\(tag)-profile-save")
@@ -203,7 +198,7 @@ index 0000000..a379259
 +            press(.left, times: 1, gap: 0.6) // no-op from the leftmost (default-focused) tile
 +            guard profileTile.hasFocus else {
 +                shot("\(tag)-picker")
-+                XCTFail("[\(tag)] the Guest profile tile never took focus (focused: \(focusDump(app)))")
++                XCTFail("[\(tag)] the new profile's tile never took focus (focused: \(focusDump(app)))")
 +                return nil
 +            }
 +            remote.press(.select)
