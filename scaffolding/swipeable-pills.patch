@@ -1,0 +1,204 @@
+diff --git a/iosApp/NuvioTV/Screens/CatalogGridView.swift b/iosApp/NuvioTV/Screens/CatalogGridView.swift
+index c704b93..13493c9 100644
+--- a/iosApp/NuvioTV/Screens/CatalogGridView.swift
++++ b/iosApp/NuvioTV/Screens/CatalogGridView.swift
+@@ -50,12 +50,17 @@ struct CatalogGridView: View {
+                     // them. Leading, under the title's first letter.
+                     if model.showsRefinement {
+                         HStack(spacing: Theme.Spacing.md) {
+-                            ResultsRefinementPills(store: ResultsRefinementStore.shared,
+-                                                   focus: $refineFocus,
+-                                                   yearFocus: .year,
+-                                                   sortFocus: .sort,
+-                                                   resetFocus: .reset,
+-                                                   onCustomYears: { editingCustomYears = true })
++                            // The shared filter-row pills in their row (`PillRow`; device 2026-11-28,
++                            // see `ResultsRefinementPills`).
++                            PillRow {
++                                ResultsRefinementPills(store: ResultsRefinementStore.shared,
++                                                       focus: $refineFocus,
++                                                       yearFocus: .year,
++                                                       sortFocus: .sort,
++                                                       resetFocus: .reset,
++                                                       onCustomYears: { editingCustomYears = true })
++                            }
++                            .fixedSize()
+                             Spacer(minLength: 0)
+                         }
+                         // Full width: Up from any card of the first row reaches the pills.
+diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+index 4177fe9..6863878 100644
+--- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
++++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+@@ -2335,7 +2335,9 @@ struct FolderDetailView: View {
+                                pageFocus: focus,
+                                onCustomYears: { editingCustomYears = true })
+         } else {
+-            HStack(spacing: Theme.Spacing.md) {
++            // The shared filter-row pills in their row (`PillRow`): device 2026-11-28, a swipe could
++            // not cross the old bordered pills (see `ResultsRefinementPills`).
++            PillRow {
+                 ResultsRefinementPills(store: ResultsRefinementStore.shared,
+                                        focus: focus,
+                                        yearFocus: .refine(0),
+@@ -2343,15 +2345,11 @@ struct FolderDetailView: View {
+                                        resetFocus: .refine(2),
+                                        onCustomYears: { editingCustomYears = true })
+                 if let source = model.editableSource {
+-                    Button {
++                    PillButton(title: String(localized: "Edit Filters"), systemImage: "line.3.horizontal.decrease.circle",
++                               id: "folder.editFilters") {
+                         editing = source
+-                    } label: {
+-                        Label("Edit Filters", systemImage: "line.3.horizontal.decrease.circle")
+-                            .font(Theme.Font.meta)
+                     }
+-                    .buttonStyle(.bordered)
+                     .focused(focus, equals: .control)
+-                    .accessibilityIdentifier("folder.editFilters")
+                 } else if model.selectedTabIsAll, !model.editableSources.isEmpty {
+                     // The "All" tab: choose which source's filters to edit (the Rows page's Edit menu).
+                     Menu {
+@@ -2364,11 +2362,8 @@ struct FolderDetailView: View {
+                             }
+                         }
+                     } label: {
+-                        Label("Edit Filters", systemImage: "line.3.horizontal.decrease.circle")
+-                            .font(Theme.Font.meta)
++                        PillLabel(title: String(localized: "Edit Filters"), systemImage: "line.3.horizontal.decrease.circle")
+                     }
+-                    .menuStyle(.button)
+-                    .buttonStyle(.bordered)
+                     .focused(focus, equals: .control)
+                     .accessibilityIdentifier("folder.editFilters")
+                 }
+@@ -2519,7 +2514,9 @@ struct FolderEditControls: View {
+     private var menuFocused: Bool { pageFocus.wrappedValue == .control }
+ 
+     var body: some View {
+-        HStack(spacing: Theme.Spacing.md) {
++        // The shared filter-row pills in their row (`PillRow`; device 2026-11-28, see
++        // `ResultsRefinementPills`), the Edit menu and Go Back on the same stock platter.
++        PillRow {
+             ResultsRefinementPills(store: ResultsRefinementStore.shared,
+                                    focus: pageFocus,
+                                    yearFocus: .refine(0),
+@@ -2528,16 +2525,11 @@ struct FolderEditControls: View {
+                                    isEnabled: isActive,
+                                    onCustomYears: onCustomYears)
+             if filterEntries.isEmpty {
+-                Button {
++                PillButton(title: String(localized: "Go Back"), systemImage: "chevron.backward", id: "folder.goBack") {
+                     dismiss()
+-                } label: {
+-                    Label("Go Back", systemImage: "chevron.backward")
+-                        .font(Theme.Font.meta)
+                 }
+-                .buttonStyle(.bordered)
+                 .disabled(!isActive)
+                 .focused(pageFocus, equals: .control)
+-                .accessibilityIdentifier("folder.goBack")
+                 // FEAT-71: hidden at rest, shown while focused (opacity only, so Up still finds it).
+                 // Device pass 2026-10-16: at opacity 0 the pill was NOT a focus target on hardware
+                 // (`moveFail heading=up`); `hiddenOpacity` is as close to invisible as the engine
+@@ -2554,13 +2546,9 @@ struct FolderEditControls: View {
+                         }
+                     }
+                 } label: {
+-                    Label("Edit", systemImage: "slider.horizontal.3")
+-                        .font(Theme.Font.meta)
++                    PillLabel(title: String(localized: "Edit"), systemImage: "slider.horizontal.3")
+                 }
+-                // HIG contract: system styles only. If `.button` does not draw a bordered pill on tvOS,
+-                // drop both modifiers and keep the system Menu look.
+-                .menuStyle(.button)
+-                .buttonStyle(.bordered)
++                // HIG contract: system styles only: the stock Menu platter (FilterPills).
+                 .disabled(!isActive)
+                 .focused(pageFocus, equals: .control)
+                 .accessibilityIdentifier("folder.editMenu")
+diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
+index 8005dd9..1aa2b2d 100644
+--- a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
++++ b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
+@@ -215,7 +215,11 @@ final class ResultsRefinementStore: ObservableObject {
+ }
+ 
+ /// The two quick controls, "Year: …" and "Sort: …", plus a one-press Reset whenever either is not
+-/// the default. Same pill look as the folder page's Edit control (bordered, `Theme.Font.meta`). The
++/// the default. The shared filter-row pills (`DesignSystem/FilterPills.swift`: a stock `Menu` with a
++/// `PillLabel`, and `PillButton`), the same controls as Library, Search and Discover, hosted in a
++/// `PillRow`. Device 2026-11-28 (build 168): the first version used the folder Edit control's
++/// `.menuStyle(.button).buttonStyle(.bordered)` look; a touch-surface SWIPE could not move off the Year
++/// pill (clicks could), while the same swipe crossed Library's stock pills. The
+ /// host gives the focus values (one per pill, so Reset can hand focus to Year when it goes away)
+ /// and owns the Custom years entry (`onCustomYears`), presented from a view that never unmounts.
+ struct ResultsRefinementPills<Focus: Hashable>: View {
+@@ -234,18 +238,13 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+             yearMenu
+             sortMenu
+             if !store.choice.isDefault {
+-                Button {
++                PillButton(title: String(localized: "Reset"), systemImage: "arrow.counterclockwise", id: "results.reset") {
+                     store.reset()
+                     // The pill goes away with the refinement; keep focus on this row.
+                     focus.wrappedValue = yearFocus
+-                } label: {
+-                    Label(String(localized: "Reset"), systemImage: "arrow.counterclockwise")
+-                        .font(Theme.Font.meta)
+                 }
+-                .buttonStyle(.bordered)
+                 .disabled(!isEnabled)
+                 .focused(focus, equals: resetFocus)
+-                .accessibilityIdentifier("results.reset")
+             }
+         }
+     }
+@@ -274,11 +273,8 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+                 Label(String(localized: "Custom years\u{2026}"), systemImage: "calendar.badge.plus")
+             }
+         } label: {
+-            Label(String(localized: "Year: \(store.choice.yearLabel(tuning.settings))"), systemImage: "calendar")
+-                .font(Theme.Font.meta)
++            PillLabel(title: String(localized: "Year: \(store.choice.yearLabel(tuning.settings))"), systemImage: "calendar")
+         }
+-        .menuStyle(.button)
+-        .buttonStyle(.bordered)
+         .disabled(!isEnabled)
+         .focused(focus, equals: yearFocus)
+         .accessibilityIdentifier("results.year")
+@@ -295,17 +291,30 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+                 }
+             }
+         } label: {
+-            Label(String(localized: "Sort: \(store.choice.sortLabel(tuning.settings))"), systemImage: "arrow.up.arrow.down")
+-                .font(Theme.Font.meta)
++            PillLabel(title: String(localized: "Sort: \(store.choice.sortLabel(tuning.settings))"), systemImage: "arrow.up.arrow.down")
+         }
+-        .menuStyle(.button)
+-        .buttonStyle(.bordered)
+         .disabled(!isEnabled)
+         .focused(focus, equals: sortFocus)
+         .accessibilityIdentifier("results.sort")
+     }
+ }
+ 
++/// The hosting row the shared pills ask for (`DesignSystem/FilterPills.swift`; Library's `controls`):
++/// a horizontal `ScrollView` with `.scrollClipDisabled()` (the stock Menu button lifts on focus, and
++/// the lift draws outside the row uncropped). No extra vertical padding, so the folder header keeps
++/// its height and `FolderHeaderGeometry` / the header tests' constants hold. Callers add `.fixedSize()` to keep the row at its natural width (a
++/// `ScrollView`'s ideal width is its content's) and `.focusSection()` where the row needs one.
++struct PillRow<Content: View>: View {
++    @ViewBuilder let content: () -> Content
++
++    var body: some View {
++        ScrollView(.horizontal, showsIndicators: false) {
++            HStack(spacing: Theme.Spacing.md) { content() }
++        }
++        .scrollClipDisabled()
++    }
++}
++
+ /// Custom years: a from and a to year (either may be blank for an open range), on the tvOS keyboard
+ /// like the TMDB filter editor's fields. Apply writes the store; Cancel and Menu leave it as it was.
+ struct ResultsCustomYearsView: View {

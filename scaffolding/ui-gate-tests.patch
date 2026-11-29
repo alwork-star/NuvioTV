@@ -1,18 +1,19 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..2ffe0b4
+index 0000000..fe3c6cf
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,396 @@
+@@ -0,0 +1,409 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
 +/// results load, Up reaches the row, Right walks Year → Sort → the Edit control one press at a
 +/// time, Left walks back, and the row sits under the folder title (never on it).
 +///
-+/// Why (device 2026-11-28, build 168, Top Rated): Right on the Year pill did nothing, because the
-+/// row sits above its ScrollView's viewport (`ControlRowMoveFallback`), and 168 had shipped the row
-+/// move without one remote press on a simulator. This class is the pre-upload gate in the Codemagic
++/// Why (device 2026-11-28, build 168, Top Rated): a touch-surface swipe right could not leave the
++/// Year pill (clicks could; the old bordered pills, see `ResultsRefinementPills`), and 168 had shipped
++/// the row without one remote press on a simulator. XCUIRemote can only press, so this guards clicks,
++/// the walk order and the layout; swipes are checked on the device. This class is the pre-upload gate in the Codemagic
 +/// TestFlight workflow: it runs on a FRESH simulator as a guest, so it carries its own onboarding
 +/// (Welcome → Continue as Guest → the profile picker's default tile) and needs no fixture.
 +///
@@ -281,15 +282,27 @@ index 0000000..2ffe0b4
 +        for _ in 0..<8 {
 +            if Self.editIds.contains(walk.last ?? "") { break }
 +            remote.press(.right)
-+            pause(1.2) // past the fallback's consumed window (0.3 s) with headroom
++            pause(1.2) // the focus move and its animation settle
 +            walk.append(focusName(app))
 +            dumps.append(focusDump(app))
 +        }
 +        note("[\(tag)] Right walk: \(walk.joined(separator: " > "))")
 +        note("[\(tag)] Right walk focused nodes:\n" + dumps.enumerated().map { "  \($0.offset): \($0.element)" }.joined(separator: "\n"))
++        // The pills sit in a sideways ScrollView sized to its content (`PillRow` + `.fixedSize()`):
++        // every control on screen, at a real width, and none overlapping the next.
++        let screen = app.windows.firstMatch.frame
++        var frames: [(String, CGRect)] = []
 +        for id in Self.namedControls {
 +            let e = app.descendants(matching: .any)[id].firstMatch
-+            if e.exists { note("[\(tag)] frame \(id) = \(e.frame) enabled=\(e.isEnabled)") }
++            guard e.exists else { continue }
++            note("[\(tag)] frame \(id) = \(e.frame) enabled=\(e.isEnabled)")
++            frames.append((id, e.frame))
++            XCTAssertGreaterThanOrEqual(e.frame.width, 80, "[\(tag)] \(id) is squeezed: \(e.frame)")
++            XCTAssertTrue(screen.isEmpty || screen.insetBy(dx: -1, dy: -1).contains(e.frame), "[\(tag)] \(id) is off screen: \(e.frame) in \(screen)")
++        }
++        let sorted = frames.sorted { $0.1.minX < $1.1.minX }
++        for (a, b) in zip(sorted, sorted.dropFirst()) where a.1.maxX > b.1.minX + 1 {
++            XCTFail("[\(tag)] \(a.0) overlaps \(b.0): \(a.1) vs \(b.1)")
 +        }
 +        note("[\(tag)] header state: \(label(app, "folder_header_state")) | geometry: \(label(app, "folder_grid_geometry"))")
 +        shot("\(tag)-right-walk-end")

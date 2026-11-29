@@ -116,12 +116,10 @@ workflows:
           # The on-screen remote tests the pre-upload gate runs (UI_GATE_CLASSES).
           git -C NuvioMobile apply --check "$PWD/scaffolding/ui-gate-tests.patch"
           git -C NuvioMobile apply "$PWD/scaffolding/ui-gate-tests.patch"
-          # Folder header row Left / Right (Right on Year did nothing in 168). FOCUS_FIX=0 builds
-          # without it, for a simulator run that shows the unfixed behaviour.
-          if [ "${FOCUS_FIX:-1}" = "1" ]; then
-            git -C NuvioMobile apply --check "$PWD/scaffolding/control-row-focus.patch"
-            git -C NuvioMobile apply "$PWD/scaffolding/control-row-focus.patch"
-          fi
+          # Year / Sort / Reset / Edit on the shared filter-row pills (Library's), so a touch-surface
+          # swipe crosses them (168's bordered pills took clicks but not swipes).
+          git -C NuvioMobile apply --check "$PWD/scaffolding/swipeable-pills.patch"
+          git -C NuvioMobile apply "$PWD/scaffolding/swipeable-pills.patch"
           command -v cmake >/dev/null || brew install cmake
           java -version 2>&1 | head -1
           # quickjs-kt expects Xcode output in <cfg>-<sdk>/ (e.g. Debug-appletvos/). The CMake on these Macs
