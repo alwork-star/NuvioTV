@@ -45,10 +45,24 @@ index 13493c9..5b56c3b 100644
                                  .cardFocusButtonStyle()
                                  .posterButtonShape()
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-index 30b21e2..66c1b46 100644
+index 30b21e2..f08abae 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
 +++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-@@ -1401,8 +1401,15 @@ private struct CollectionHeaderBandReclaim: ViewModifier {
+@@ -1379,8 +1379,11 @@ nonisolated enum FolderHeaderGeometry {
+         compactTop + compactLogoSlot + (chips.map { gap + $0 } ?? 0) + gap + fade
+     }
+ 
+-    /// Compact only: the page draws from the TV-safe line instead of the tab shell's 157 pt inset.
+-    static let reclaimedTop: CGFloat = NavigationChrome.cornerSafeTop   // 60
++    /// Compact only: the page draws from here instead of the tab shell's 157 pt inset. Device 11/30
++    /// (build 169, A24): at the TV-safe line (60) the control row sat in the hidden tab bar's band
++    /// and Left/Right between the tabs and Year / Sort / Edit was lost; sim run 6b0f07d2 crossed at
++    /// 80, 100, 120 and 140, so 80 keeps the most of Compact's height.
++    static let reclaimedTop: CGFloat = 80
+ 
+     /// The one treatment `CollectionHeaderBandReclaim` applies, as data: Standard is a 0 pt pad and
+     /// no ignored edges (a no-op), Compact pads to the TV-safe line and ignores the top inset.
+@@ -1401,8 +1404,15 @@ private struct CollectionHeaderBandReclaim: ViewModifier {
      let active: Bool
      func body(content: Content) -> some View {
          let treatment = FolderHeaderGeometry.bandReclaim(active: active)
@@ -65,7 +79,7 @@ index 30b21e2..66c1b46 100644
              .ignoresSafeArea(.container, edges: treatment.edges)
      }
  }
-@@ -1498,6 +1505,18 @@ struct FolderDetailView: View {
+@@ -1498,6 +1508,18 @@ struct FolderDetailView: View {
      /// GitHub #28: Settings › Home Screen › Collection Header, read live (Grid page only).
      @AppStorage(CollectionHeaderStyle.defaultsKey) private var collectionHeaderStyle = CollectionHeaderStyle.defaultValue
      private var headerMode: FolderHeaderGeometry.Mode { collectionHeaderStyle == .compact ? .compact : .standard }
@@ -84,7 +98,7 @@ index 30b21e2..66c1b46 100644
      /// P2 §2.6: the Rows page's Edit band gate, written by `FolderRowsPage` only when it changes
      /// (true while the strip's focused row is its top focusable row, or before any row had focus).
      @State private var rowsAtTop = true
-@@ -1756,7 +1775,7 @@ struct FolderDetailView: View {
+@@ -1756,7 +1778,7 @@ struct FolderDetailView: View {
                  #endif
              }
              // GitHub #28 Compact: draw from the TV-safe line, not the tab shell's inset.
@@ -93,7 +107,7 @@ index 30b21e2..66c1b46 100644
  
              // C: the bottom edge fades into the background instead of cutting cards off at the
              // bezel. Outside the scroll view, never hit-tested.
-@@ -2062,7 +2081,8 @@ struct FolderDetailView: View {
+@@ -2062,7 +2084,8 @@ struct FolderDetailView: View {
                  LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
                      ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                          NavigationLink(value: TitleRoute(preview: item)) {
@@ -311,6 +325,78 @@ index a37e92b..8ec49bb 100644
      /// Display names for the Library Source / Watch Progress Source pickers below, keyed by the
      /// shared repo's provider-neutral mode strings.
      private static let librarySourceLabels: [(name: String, code: String)] = [
+diff --git a/iosApp/NuvioTVTests/FolderHeaderGeometryTests.swift b/iosApp/NuvioTVTests/FolderHeaderGeometryTests.swift
+index 003b5e4..29bb7fe 100644
+--- a/iosApp/NuvioTVTests/FolderHeaderGeometryTests.swift
++++ b/iosApp/NuvioTVTests/FolderHeaderGeometryTests.swift
+@@ -86,7 +86,7 @@ final class FolderHeaderGeometryTests: XCTestCase {
+         XCTAssertEqual(G.firstRowOffsetInPane(.standard), 138)
+         XCTAssertEqual(G.firstRowOffsetInPane(.compact), 32)
+         XCTAssertEqual(G.firstRowOffsetInPane(.standard) - G.firstRowOffsetInPane(.compact), G.riseDistance)
+-        XCTAssertEqual(G.reclaimedTop, 60)
++        XCTAssertEqual(G.reclaimedTop, 80)
+         XCTAssertEqual(G.editControlTop(.compact), 12)
+     }
+ 
+diff --git a/iosApp/NuvioTVUITests/CollectionHeaderUITests.swift b/iosApp/NuvioTVUITests/CollectionHeaderUITests.swift
+index 826ec56..8ae272a 100644
+--- a/iosApp/NuvioTVUITests/CollectionHeaderUITests.swift
++++ b/iosApp/NuvioTVUITests/CollectionHeaderUITests.swift
+@@ -233,15 +233,16 @@ final class CollectionHeaderUITests: XCTestCase {
+             XCTAssertEqual(Self.token(st, "phase"), "4", "\(tag): \(st)")
+             XCTAssertEqual(Self.token(st, "scrolled"), "0", "\(tag): \(st)")
+             guard let g = readGeo(app) else { return }
+-            XCTAssertEqual(g.paneMin, 188, accuracy: 1, "\(tag): \(g.line)")
++            XCTAssertEqual(g.paneMin, 208, accuracy: 1, "\(tag): \(g.line)")
+             XCTAssertEqual(g.rows[0].min, 32, accuracy: 1, "\(tag): \(g.line)")
+-            XCTAssertEqual(g.top(0), 220, accuracy: 1, "\(tag): \(g.line)")
++            XCTAssertEqual(g.top(0), 240, accuracy: 1, "\(tag): \(g.line)")
+             XCTAssertGreaterThanOrEqual(g.rows.count, 3, "\(tag): fewer than three rows laid out: \(g.line)")
+             if g.rows.count >= 3 {
+-                XCTAssertLessThanOrEqual(g.bottom(1), 1020, "\(tag): row 2 not whole above the fade: \(g.line)")
++                // Owner 12/01: the 80 pt reclaim (Left/Right fix) lets row 2's last 7 pt reach into the fade.
++                XCTAssertLessThanOrEqual(g.bottom(1), 1027, "\(tag): row 2 more than 7 pt into the fade: \(g.line)")
+                 XCTAssertGreaterThanOrEqual(1080 - g.top(2), 24, "\(tag): under 24 pt of row 3 on screen: \(g.line)")
+             }
+-            XCTAssertEqual(firstTileMinY(app), 220, accuracy: 2, "\(tag): AX cross-check")
++            XCTAssertEqual(firstTileMinY(app), 240, accuracy: 2, "\(tag): AX cross-check")
+             note(tag, "\(st) | \(g.line)")
+             shot("\(tag)-rest")
+         }
+@@ -258,11 +259,11 @@ final class CollectionHeaderUITests: XCTestCase {
+             let tag = "compact-several-\(shell)"
+             XCTAssertEqual(Self.token(state(app), "style"), "compact", "\(tag): \(state(app))")
+             guard let g = readGeo(app) else { return }
+-            XCTAssertEqual(g.paneMin, 287, accuracy: 1, "\(tag): \(g.line)")
+-            XCTAssertEqual(g.top(0), 319, accuracy: 1, "\(tag): \(g.line)")
++            XCTAssertEqual(g.paneMin, 307, accuracy: 1, "\(tag): \(g.line)")
++            XCTAssertEqual(g.top(0), 339, accuracy: 1, "\(tag): \(g.line)")
+             XCTAssertLessThanOrEqual(g.bottom(0), 1020, "\(tag): row 1 not whole: \(g.line)")
+-            XCTAssertEqual(g.top(1), 732.5, accuracy: 1, "\(tag): \(g.line)")
+-            XCTAssertEqual(g.bottom(1), 1106, accuracy: 1, "\(tag): \(g.line)")
++            XCTAssertEqual(g.top(1), 752.5, accuracy: 1, "\(tag): \(g.line)")
++            XCTAssertEqual(g.bottom(1), 1126, accuracy: 1, "\(tag): \(g.line)")
+             note(tag, "\(state(app)) | \(g.line)")
+             shot("\(tag)-rest")
+         }
+@@ -270,7 +271,7 @@ final class CollectionHeaderUITests: XCTestCase {
+ 
+     // MARK: - 4. Focus and rest in Compact
+ 
+-    /// `rowOneTop`: row 1's screen top at rest for the several-sources fixture (Compact 319,
++    /// `rowOneTop`: row 1's screen top at rest for the several-sources fixture (Compact 339,
+     /// Standard 522).
+     private func keepsFocusAndRest(style: String, rowOneTop: CGFloat) {
+         defer { clearSeed() }
+@@ -326,7 +327,7 @@ final class CollectionHeaderUITests: XCTestCase {
+         }
+     }
+ 
+-    func testCompactKeepsFocusAndRest() { keepsFocusAndRest(style: "compact", rowOneTop: 319) }
++    func testCompactKeepsFocusAndRest() { keepsFocusAndRest(style: "compact", rowOneTop: 339) }
+ 
+     func testStandardKeepsFocusAndRest() { keepsFocusAndRest(style: "standard", rowOneTop: 522) }
+ 
 diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
 index e77e4b3..e73f19a 100644
 --- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt

@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..9991e5f
+index 0000000..5fb8ab9
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,442 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -445,25 +445,4 @@ index 0000000..9991e5f
 +    func testStageStandardScrolledGridControlRowWalk() { walkControlRow(stage: true, scrollRows: 2) }
 +
 +    func testStageCompactScrolledGridControlRowWalk() { walkControlRow(stage: true, header: "compact", scrollRows: 2) }
-+
-+    /// Diagnosis (device 11/30): Compact without its top-inset reclaim, and Standard with it forced
-+    /// on. If the reclaim is what strands Left/Right, the first passes and the second fails.
-+    func testStageCompactNoReclaimGridControlRowWalk() {
-+        walkControlRow(stage: true, header: "compact", variant: "-noreclaim", extraArgs: ["-debug.compactNoBandReclaim", "YES"])
-+    }
-+
-+    /// Diagnosis: Compact with the reclaim's top pad at 80 / 100 / 120 / 140 pt (60 ships, the tab
-+    /// shell's own inset is 157). The largest pull-up whose walk crosses ships.
-+    func testStageCompactPad80GridControlRowWalk() { compactPad(80) }
-+    func testStageCompactPad100GridControlRowWalk() { compactPad(100) }
-+    func testStageCompactPad120GridControlRowWalk() { compactPad(120) }
-+    func testStageCompactPad140GridControlRowWalk() { compactPad(140) }
-+
-+    private func compactPad(_ pad: Int) {
-+        walkControlRow(stage: true, header: "compact", variant: "-pad\(pad)", extraArgs: ["-debug.compactReclaimTopPad", String(pad)])
-+    }
-+
-+    func testStageStandardForcedReclaimGridControlRowWalk() {
-+        walkControlRow(stage: true, variant: "-forcedreclaim", extraArgs: ["-debug.forceBandReclaim", "YES"])
-+    }
 +}
