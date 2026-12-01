@@ -118,7 +118,7 @@ index 30b21e2..f08abae 100644
                          .cardFocusButtonStyle()
                          .posterButtonShape()
 diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
-index 1aa2b2d..53d4dd1 100644
+index 1aa2b2d..8c9ad55 100644
 --- a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
 +++ b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
 @@ -9,7 +9,7 @@ import SharedCore
@@ -177,14 +177,18 @@ index 1aa2b2d..53d4dd1 100644
  
      var body: some View {
          HStack(spacing: Theme.Spacing.md) {
-@@ -247,6 +271,29 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+@@ -247,6 +271,33 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
                  .focused(focus, equals: resetFocus)
              }
          }
 +        .overlay(alignment: .bottomLeading) {
 +            if let caption {
++                // A zero-height anchor on the row's bottom edge, the caption hanging from its top:
++                // it can only draw below the pills (an alignment-guide version drew over them on the
++                // simulator, run 6b0f0efe).
 +                ResultsSortCaption(text: caption)
-+                    .alignmentGuide(.bottom) { $0[.top] - Theme.Spacing.sm }
++                    .padding(.top, Theme.Spacing.sm)
++                    .frame(height: 0, alignment: .top)
 +                    .transition(.opacity)
 +            }
 +        }
@@ -207,7 +211,7 @@ index 1aa2b2d..53d4dd1 100644
      }
  
      private var yearMenu: some View {
-@@ -286,8 +333,13 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+@@ -286,8 +337,13 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
                  get: { store.choice.sortKey },
                  set: { store.setSort($0) }
              )) {
@@ -223,7 +227,7 @@ index 1aa2b2d..53d4dd1 100644
                  }
              }
          } label: {
-@@ -297,6 +349,31 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+@@ -297,6 +353,31 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
          .focused(focus, equals: sortFocus)
          .accessibilityIdentifier("results.sort")
      }
