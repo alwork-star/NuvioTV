@@ -27,10 +27,133 @@ index c704b93..13493c9 100644
                          }
                          // Full width: Up from any card of the first row reaches the pills.
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-index 4177fe9..6863878 100644
+index 4177fe9..30b21e2 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
 +++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-@@ -2335,7 +2335,9 @@ struct FolderDetailView: View {
+@@ -1695,8 +1695,20 @@ struct FolderDetailView: View {
+                 // beneath them. Its chip row is a hidden, disabled copy that only lends its height.
+                 // `fixedSize` so the greedy scroll view below can never stretch the hidden chip
+                 // row: the ghost must be exactly as tall as the real block minus `riseDistance`.
+-                compactGhost
+-                    .fixedSize(horizontal: false, vertical: true)
++                // Device 11/30 (build 169, A24 folder, Compact): Compact's header is a fixed bar
++                // here, OUTSIDE the scroll view. Laid out at 0 pt inside the scroll content it sat
++                // above the scroll view's visible bounds, and tvOS only searches inside those for a
++                // sideways move: Right from the last tab never reached Year / Sort / Edit. It never
++                // rises (Compact starts risen), so it needs no `.visualEffect`; `zIndex(1)` keeps
++                // its band painted over cards scrolling up under it.
++                if headerMode == .compact {
++                    compactBar
++                        .fixedSize(horizontal: false, vertical: true)
++                        .zIndex(1)
++                } else {
++                    compactGhost
++                        .fixedSize(horizontal: false, vertical: true)
++                }
+ 
+                 // BUG-38 round three: the folder's backdrop is NOT painted behind this page any
+                 // more (it shipped that way in beta.14; the reporter found it made the page text
+@@ -1709,10 +1721,13 @@ struct FolderDetailView: View {
+                         // from the top of the page. `zIndex(1)` keeps it (and its opaque band)
+                         // painted over the grid cards passing under it (the Codex P2 rc13
+                         // paint-order rule: a VStack paints in declaration order).
+-                        header
+-                            .fixedSize(horizontal: false, vertical: true)
+-                            .frame(height: FolderHeaderGeometry.headerLayoutHeight(headerMode), alignment: .bottom)
+-                            .zIndex(1)
++                        // Standard only: Compact's header is `compactBar`, above the scroll view.
++                        if headerMode == .standard {
++                            header
++                                .fixedSize(horizontal: false, vertical: true)
++                                .frame(height: FolderHeaderGeometry.headerLayoutHeight(headerMode), alignment: .bottom)
++                                .zIndex(1)
++                        }
+ 
+                         gridContent
+                     }
+@@ -1844,7 +1859,7 @@ struct FolderDetailView: View {
+                                   opacity: 1)
+ 
+             VStack(spacing: 0) {
+-                compactLogoSlot
++                compactLogoSlot()
+                     .padding(.top, FolderHeaderGeometry.compactTop)
+ 
+                 HomeHeroTextSlot(resolver: hero.resolver, heroFocused: $ctaUnused, compact: true,
+@@ -1894,7 +1909,7 @@ struct FolderDetailView: View {
+ 
+     /// BUG-190: the folder's logo (or name) at the compact header size (`compactLogoSlot`, 64 pt),
+     /// centred, where the grid page's header comes to rest once it has risen.
+-    private var compactLogoSlot: some View {
++    private func compactLogoSlot(id: String = "folder_classic_logo") -> some View {
+         TitleLogoHeader(
+             title: model.folderTitle,
+             logoUrl: model.titleLogoUrl,
+@@ -1907,7 +1922,7 @@ struct FolderDetailView: View {
+         .padding(.horizontal, Theme.Spacing.screen)
+         .frame(maxWidth: .infinity)
+         .frame(height: FolderHeaderGeometry.compactLogoSlot, alignment: .top)
+-        .accessibilityIdentifier("folder_classic_logo")
++        .accessibilityIdentifier(id)
+     }
+ 
+     // MARK: - Grid
+@@ -2197,10 +2212,7 @@ struct FolderDetailView: View {
+                                        startPoint: .top, endPoint: .bottom)
+                             .padding(.bottom, -FolderHeaderGeometry.fade * 2)
+                     } else {
+-                        Theme.Palette.background
+-                        LinearGradient(stops: EdgeFadeCurve.stops(rising: false, color: Theme.Palette.background),
+-                                       startPoint: .top, endPoint: .bottom)
+-                            .frame(height: FolderHeaderGeometry.fade)
++                        gridBandFill
+                     }
+                 }
+                 .padding(.top, -600)
+@@ -2223,6 +2235,42 @@ struct FolderDetailView: View {
+         .accessibilityIdentifier("folder_header")
+     }
+ 
++    /// The Grid page's band: opaque page colour, then a `fade`-tall eased fade to clear.
++    private var gridBandFill: some View {
++        VStack(spacing: 0) {
++            Theme.Palette.background
++            LinearGradient(stops: EdgeFadeCurve.stops(rising: false, color: Theme.Palette.background),
++                           startPoint: .top, endPoint: .bottom)
++                .frame(height: FolderHeaderGeometry.fade)
++        }
++    }
++
++    /// Compact's header (device 11/30, see `body`): the compact logo and the control row as a fixed
++    /// bar above the grid's scroll view, the same stack and height as `compactGhost` (so the pane
++    /// and rows sit exactly where they did) with the real, focus-bound control row and the band.
++    private var compactBar: some View {
++        VStack(alignment: .leading, spacing: FolderHeaderGeometry.gap) {
++            VStack(alignment: .leading, spacing: FolderHeaderGeometry.gap) {
++                compactLogoSlot(id: "folder_header_logo")
++                    .padding(.top, FolderHeaderGeometry.compactTop)
++                if !classicRows {
++                    controlsRow(bindsFocus: true)
++                }
++            }
++            .background(alignment: .top) {
++                gridBandFill
++                    .padding(.top, -600)
++                    .padding(.bottom, -FolderHeaderGeometry.fade)
++                    .allowsHitTesting(false)
++            }
++
++            Color.clear.frame(height: FolderHeaderGeometry.fade)
++        }
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .accessibilityElement(children: .contain)
++        .accessibilityIdentifier("folder_header")
++    }
++
+     /// The compact block's footprint (see `body`): the same stack as `header` with the compact logo
+     /// slot, so `header`'s height minus this one is exactly `riseDistance`.
+     private var compactGhost: some View {
+@@ -2335,7 +2383,9 @@ struct FolderDetailView: View {
                                 pageFocus: focus,
                                 onCustomYears: { editingCustomYears = true })
          } else {
@@ -41,7 +164,7 @@ index 4177fe9..6863878 100644
                  ResultsRefinementPills(store: ResultsRefinementStore.shared,
                                         focus: focus,
                                         yearFocus: .refine(0),
-@@ -2343,15 +2345,11 @@ struct FolderDetailView: View {
+@@ -2343,15 +2393,11 @@ struct FolderDetailView: View {
                                         resetFocus: .refine(2),
                                         onCustomYears: { editingCustomYears = true })
                  if let source = model.editableSource {
@@ -59,7 +182,7 @@ index 4177fe9..6863878 100644
                  } else if model.selectedTabIsAll, !model.editableSources.isEmpty {
                      // The "All" tab: choose which source's filters to edit (the Rows page's Edit menu).
                      Menu {
-@@ -2364,11 +2362,8 @@ struct FolderDetailView: View {
+@@ -2364,11 +2410,8 @@ struct FolderDetailView: View {
                              }
                          }
                      } label: {
@@ -72,7 +195,7 @@ index 4177fe9..6863878 100644
                      .focused(focus, equals: .control)
                      .accessibilityIdentifier("folder.editFilters")
                  }
-@@ -2519,7 +2514,9 @@ struct FolderEditControls: View {
+@@ -2519,7 +2562,9 @@ struct FolderEditControls: View {
      private var menuFocused: Bool { pageFocus.wrappedValue == .control }
  
      var body: some View {
@@ -83,7 +206,7 @@ index 4177fe9..6863878 100644
              ResultsRefinementPills(store: ResultsRefinementStore.shared,
                                     focus: pageFocus,
                                     yearFocus: .refine(0),
-@@ -2528,16 +2525,11 @@ struct FolderEditControls: View {
+@@ -2528,16 +2573,11 @@ struct FolderEditControls: View {
                                     isEnabled: isActive,
                                     onCustomYears: onCustomYears)
              if filterEntries.isEmpty {
@@ -101,7 +224,7 @@ index 4177fe9..6863878 100644
                  // FEAT-71: hidden at rest, shown while focused (opacity only, so Up still finds it).
                  // Device pass 2026-10-16: at opacity 0 the pill was NOT a focus target on hardware
                  // (`moveFail heading=up`); `hiddenOpacity` is as close to invisible as the engine
-@@ -2554,13 +2546,9 @@ struct FolderEditControls: View {
+@@ -2554,13 +2594,9 @@ struct FolderEditControls: View {
                          }
                      }
                  } label: {
