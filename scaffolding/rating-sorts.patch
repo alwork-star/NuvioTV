@@ -1,0 +1,1300 @@
+diff --git a/iosApp/NuvioTV/DesignSystem/PosterCard.swift b/iosApp/NuvioTV/DesignSystem/PosterCard.swift
+index 24e91e8..4e4575d 100644
+--- a/iosApp/NuvioTV/DesignSystem/PosterCard.swift
++++ b/iosApp/NuvioTV/DesignSystem/PosterCard.swift
+@@ -1027,6 +1027,9 @@ struct PosterCard: View {
+     /// Library L1 (2026-10-04): a watched tick or a progress bar on the artwork. nil (every call
+     /// site but the Library grid) draws nothing, and the overlay below then holds no view.
+     var watchBadge: PosterWatchBadge? = nil
++    /// 2026-12-01: the active rating sort's score for this title ("MC 88", "Critics 91"), top
++    /// leading on the artwork (the watched tick owns top trailing). nil draws nothing.
++    var scoreBadge: String? = nil
+     /// Search & Discover batch 2026-10-06 (device pass 6b): an optional caption line under the
+     /// title — Search's "Found in …". Drawn as an OVERLAY hanging below the title (the pattern
+     /// `LandscapeCard.subtitle` uses), so it rides `CardCaptionFocusDrop` with the caption; a line
+@@ -1203,6 +1206,17 @@ struct PosterCard: View {
+                             .padding(inset)
+                     }
+                 }
++                // 2026-12-01: the rating sort's score, in the same place in the stack as the watch
++                // badge so it lifts and scales with the artwork. Static text, never hit-tested.
++                .overlay(alignment: .topLeading) {
++                    if let scoreBadge {
++                        CardAirDatePill(text: scoreBadge)
++                            .textCase(nil)
++                            .padding(Theme.Spacing.sm + inset)
++                            .allowsHitTesting(false)
++                            .accessibilityHidden(true)
++                    }
++                }
+                 // FEAT-14 (final): the ring is drawn on the artwork, inside its own clip bounds —
+                 // same inside-strokeBorder treatment as the trailer surface's ring in
+                 // `InlineTrailerCard`. See the file-level comment above for why this replaced the
+diff --git a/iosApp/NuvioTV/Screens/CatalogGridView.swift b/iosApp/NuvioTV/Screens/CatalogGridView.swift
+index 13493c9..5b56c3b 100644
+--- a/iosApp/NuvioTV/Screens/CatalogGridView.swift
++++ b/iosApp/NuvioTV/Screens/CatalogGridView.swift
+@@ -73,7 +73,8 @@ struct CatalogGridView: View {
+                         LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
+                             ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                                 NavigationLink(value: TitleRoute(preview: item)) {
+-                                    PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl)
++                                    PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl,
++                                               scoreBadge: model.showsRefinement ? ResultsRatingScores.shared.badge(preview: item) : nil)
+                                 }
+                                 .cardFocusButtonStyle()
+                                 .posterButtonShape()
+diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+index 30b21e2..6df86d3 100644
+--- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
++++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+@@ -2062,7 +2062,8 @@ struct FolderDetailView: View {
+                 LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
+                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                         NavigationLink(value: TitleRoute(preview: item)) {
+-                            PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl)
++                            PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl,
++                                       scoreBadge: ResultsRatingScores.shared.badge(preview: item))
+                         }
+                         .cardFocusButtonStyle()
+                         .posterButtonShape()
+diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
+index 1aa2b2d..53d4dd1 100644
+--- a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
++++ b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
+@@ -9,7 +9,7 @@ import SharedCore
+ // other source is filtered and sorted page by page; see shared `ResultsRefinement.kt`).
+ 
+ /// The profile's synced tunables (`ResultsTuningSettings`, shared `ResultsTuningRepository`): the
+-/// Year presets, the Sort options, the rating source and floors, the Top Shelf and live-routing
++/// Year presets, the Sort options (rating blends included), the vote floors, the Top Shelf and live-routing
+ /// values. Observed by the pills, the Settings Results section and `TopShelfUpdater`; a profile
+ /// switch or a synced edit re-emits.
+ @MainActor
+@@ -31,7 +31,6 @@ final class ResultsTuningStore: ObservableObject {
+         }
+     }
+ 
+-    func setRatingSource(_ id: String) { ResultsTuningRepository.shared.setRatingSource(id: id) }
+     func setMovieRatingVoteFloor(_ value: Int) { ResultsTuningRepository.shared.setMovieRatingVoteFloor(value: Int32(clamping: value)) }
+     func setTvRatingVoteFloor(_ value: Int) { ResultsTuningRepository.shared.setTvRatingVoteFloor(value: Int32(clamping: value)) }
+     func setTopShelfMaxItems(_ value: Int) { ResultsTuningRepository.shared.setTopShelfMaxItems(value: Int32(clamping: value)) }
+@@ -65,6 +64,26 @@ nonisolated struct ResultsRefinementChoice: Equatable {
+         return keys.contains(originalSortKey) ? keys : [originalSortKey] + keys
+     }
+ 
++    /// The Sort menu's groups in menu order: consecutive options sharing a `section` (nil = the top
++    /// group, no header). Sections are synced data, like the options.
++    static func sortSections(_ tuning: ResultsTuningSettings) -> [SortSection] {
++        var groups: [SortSection] = []
++        for key in sortKeys(tuning) {
++            let title = tuning.sortOptions.first { $0.id == key }?.section
++            if let last = groups.last, last.title == title {
++                groups[groups.count - 1].keys.append(key)
++            } else {
++                groups.append(SortSection(title: title, keys: [key]))
++            }
++        }
++        return groups
++    }
++
++    struct SortSection: Equatable {
++        var title: String?
++        var keys: [String]
++    }
++
+     var yearIsAny: Bool { yearKey == Self.anyYearKey || (yearKey == Self.customYearKey && customFrom == 0 && customTo == 0) }
+     var isDefault: Bool { yearIsAny && sortKey == Self.originalSortKey }
+ 
+@@ -232,6 +251,11 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+     let resetFocus: Focus
+     var isEnabled: Bool = true
+     let onCustomYears: () -> Void
++    /// The "why this order" caption under the row, shown for `ratingCaptionSeconds` after a rating
++    /// sort is picked (2026-12-01). An overlay hanging below the pills, so the row (and the folder
++    /// header's geometry) keeps its height; never focusable.
++    @State private var caption: String?
++    @State private var captionGeneration = 0
+ 
+     var body: some View {
+         HStack(spacing: Theme.Spacing.md) {
+@@ -247,6 +271,29 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+                 .focused(focus, equals: resetFocus)
+             }
+         }
++        .overlay(alignment: .bottomLeading) {
++            if let caption {
++                ResultsSortCaption(text: caption)
++                    .alignmentGuide(.bottom) { $0[.top] - Theme.Spacing.sm }
++                    .transition(.opacity)
++            }
++        }
++        .onChange(of: store.choice.sortKey) { _, _ in showCaption() }
++    }
++
++    /// Shows the active sort's caption (nil for a sort that is not a rating) and hides it after the
++    /// tuned time; a newer pick restarts the clock.
++    private func showCaption() {
++        let text = ResultsRatingScores.shared.caption()
++        captionGeneration += 1
++        let generation = captionGeneration
++        withAnimation(.easeOut(duration: 0.2)) { caption = text }
++        guard text != nil else { return }
++        let seconds = max(0, tuning.settings.ratingCaptionSeconds)
++        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
++            guard generation == captionGeneration else { return }
++            withAnimation(.easeIn(duration: 0.4)) { caption = nil }
++        }
+     }
+ 
+     private var yearMenu: some View {
+@@ -286,8 +333,13 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+                 get: { store.choice.sortKey },
+                 set: { store.setSort($0) }
+             )) {
+-                ForEach(ResultsRefinementChoice.sortKeys(tuning.settings), id: \.self) { key in
+-                    Text(ResultsRefinementChoice.sortLabel(key, tuning.settings)).tag(key)
++                // 2026-12-01: the plain sorts, then "Blended" and "By source" (the synced sections).
++                ForEach(ResultsRefinementChoice.sortSections(tuning.settings), id: \.keys) { group in
++                    if let title = group.title {
++                        Section(title) { sortRows(group.keys) }
++                    } else {
++                        sortRows(group.keys)
++                    }
+                 }
+             }
+         } label: {
+@@ -297,6 +349,31 @@ struct ResultsRefinementPills<Focus: Hashable>: View {
+         .focused(focus, equals: sortFocus)
+         .accessibilityIdentifier("results.sort")
+     }
++
++    private func sortRows(_ keys: [String]) -> some View {
++        ForEach(keys, id: \.self) { key in
++            Text(ResultsRefinementChoice.sortLabel(key, tuning.settings)).tag(key)
++        }
++    }
++}
++
++/// The "why this order" line under the pill row: the active rating sort and its weights
++/// (`ResultsSortOption.caption`). Static text on the cards' badge capsule, never hit-tested.
++struct ResultsSortCaption: View {
++    let text: String
++
++    var body: some View {
++        Text(text)
++            .font(Theme.Font.caption)
++            .foregroundStyle(Color.white.opacity(0.9))
++            .lineLimit(1)
++            .fixedSize()
++            .padding(.horizontal, Theme.Spacing.md)
++            .padding(.vertical, Theme.Spacing.xxs)
++            .background(Color.black.opacity(0.65), in: Capsule())
++            .allowsHitTesting(false)
++            .accessibilityIdentifier("results.sortCaption")
++    }
+ }
+ 
+ /// The hosting row the shared pills ask for (`DesignSystem/FilterPills.swift`; Library's `controls`):
+diff --git a/iosApp/NuvioTV/Screens/Settings/SettingsDescriptions.swift b/iosApp/NuvioTV/Screens/Settings/SettingsDescriptions.swift
+index c14875b..382839c 100644
+--- a/iosApp/NuvioTV/Screens/Settings/SettingsDescriptions.swift
++++ b/iosApp/NuvioTV/Screens/Settings/SettingsDescriptions.swift
+@@ -191,7 +191,6 @@ enum SettingsDescriptionID: String, CaseIterable {
+     case sourcesTmdbLanguage = "sources.tmdbLanguage"
+     case sourcesMdblistRatings = "sources.mdblistRatings"
+     case sourcesMdblistKey = "sources.mdblistKey"
+-    case sourcesResultsRatingSource = "sources.resultsRatingSource"
+     case sourcesResultsMovieVoteFloor = "sources.resultsMovieVoteFloor"
+     case sourcesResultsSeriesVoteFloor = "sources.resultsSeriesVoteFloor"
+     case sourcesResultsTopShelfItems = "sources.resultsTopShelfItems"
+@@ -429,8 +428,7 @@ enum SettingsDescriptions {
+         case .sourcesTmdbLanguage: return LocalizedStringResource("Sets the language of TMDB titles, descriptions and logos, including the Home hero. Device follows this Apple TV's language.")
+         case .sourcesMdblistRatings: return LocalizedStringResource("Shows IMDb, Rotten Tomatoes, Metacritic, Trakt and Letterboxd scores on title pages. Off by default.")
+         case .sourcesMdblistKey: return LocalizedStringResource("Lets you use your own MDBList API key. A personal key takes priority over a connected MDBList account.")
+-        case .sourcesResultsRatingSource: return LocalizedStringResource("Sort: Rating ranks each page by this score, read from MDBList with your key or account. Without MDBList, or if it does not answer in time, the page keeps TMDB's order. TMDB uses TMDB's own score.")
+-        case .sourcesResultsMovieVoteFloor: return LocalizedStringResource("Sort: Rating only lists movies with at least this many TMDB votes, so a film with a handful of perfect scores does not lead. A folder's own higher minimum is kept.")
++        case .sourcesResultsMovieVoteFloor: return LocalizedStringResource("The rating sorts use a folder's own vote minimum. In a folder without one, they only list movies with at least this many TMDB votes, so a film with a handful of perfect scores does not lead.")
+         case .sourcesResultsSeriesVoteFloor: return LocalizedStringResource("The same minimum for series.")
+         case .sourcesResultsTopShelfItems: return LocalizedStringResource("How many titles the Top Shelf shows on the Apple TV Home screen: Continue Watching first, then trending.")
+         case .sourcesLibrarySource: return LocalizedStringResource("Chooses where your library is saved and read from. If the service you pick is not connected, Nuvio Library is used instead. Default: Nuvio Library.")
+diff --git a/iosApp/NuvioTV/Screens/Settings/SourcesSettingsPane.swift b/iosApp/NuvioTV/Screens/Settings/SourcesSettingsPane.swift
+index a37e92b..8ec49bb 100644
+--- a/iosApp/NuvioTV/Screens/Settings/SourcesSettingsPane.swift
++++ b/iosApp/NuvioTV/Screens/Settings/SourcesSettingsPane.swift
+@@ -325,21 +325,14 @@ struct SourcesSettingsPane: View {
+                 }
+             }
+ 
+-            // House rule (no hard-coded tunables): the Rating sort's source and vote minimums and the
+-            // Top Shelf length. The list-type tunables (Year presets, Sort options, trending
++            // House rule (no hard-coded tunables): the rating sorts' vote minimums and the Top Shelf
++            // length. The rating sorts themselves (blends, sources, weights) are synced data, picked
++            // in the Sort pill (2026-12-01: the Rating Source picker was retired with them). The list-type tunables (Year presets, Sort options, trending
+             // catalogs, live link types) have no TV UI; they are edited in the synced settings.
+             SettingsSection(
+                 String(localized: "Results"),
+                 footer: String(localized: "Applies to the Year and Sort pills on folder and catalog pages, for this profile on every device.")
+             ) {
+-                SettingsPickerRow(
+-                    title: String(localized: "Rating Source"),
+-                    subtitle: String(localized: "What Sort: Rating ranks by. Needs MDBList, except TMDB."),
+-                    selection: Binding(get: { tuning.settings.ratingSource }, set: { tuning.setRatingSource($0) }),
+-                    options: ratingSourceIds,
+-                    descriptionID: .sourcesResultsRatingSource,
+-                    label: { ratingSourceLabel($0) }
+-                )
+                 SettingsNumberEntryRow(
+                     title: String(localized: "Movie Vote Minimum"),
+                     value: Int(tuning.settings.movieRatingVoteFloor),
+@@ -380,18 +373,6 @@ struct SourcesSettingsPane: View {
+     /// Any non-negative count the shared settings can hold (the Kotlin `Int` fields).
+     private static let countRange = 0...Int(Int32.max)
+ 
+-    /// The Rating Source picker's ids, from the synced list; the current value stays listed even
+-    /// when the list no longer carries it, so the picker always has a matching row.
+-    private var ratingSourceIds: [String] {
+-        let ids = tuning.settings.ratingSources.map { $0.id }
+-        let current = tuning.settings.ratingSource
+-        return ids.contains(current) ? ids : ids + [current]
+-    }
+-
+-    private func ratingSourceLabel(_ id: String) -> String {
+-        tuning.settings.ratingSources.first { $0.id == id }?.label ?? id
+-    }
+-
+     /// Display names for the Library Source / Watch Progress Source pickers below, keyed by the
+     /// shared repo's provider-neutral mode strings.
+     private static let librarySourceLabels: [(name: String, code: String)] = [
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
+index e77e4b3..e73f19a 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
+@@ -132,9 +132,9 @@ data class ResultsRefinement(
+     /**
+      * The source's Discover filters with the refinement merged in, or null when nothing can match
+      * (the caller returns an empty page). On top of [discoverDateWindow]:
+-     * - a rating sort (the Rating option, or a TMDB `vote_average.desc`) gets a vote floor of at
+-     *   least [ResultsTuningSettings.ratingVoteFloor] (a folder's own higher floor is kept), so
+-     *   one-vote 10.0s don't lead;
++     * - a rating sort (a Rating option, or a TMDB `vote_average.desc`) keeps the folder's own vote
++     *   floor, and gets [ResultsTuningSettings.ratingVoteFloor] only when the folder has none, so
++     *   one-vote 10.0s don't lead while a small catalogue (a 10-vote studio folder) still sorts;
+      * - a release-date sort with no upper bound is capped at [todayIsoDate], so unreleased titles
+      *   don't lead.
+      */
+@@ -154,7 +154,7 @@ data class ResultsRefinement(
+             effectiveSort == TmdbCollectionSort.RELEASE_DATE_DESC.value ||
+             effectiveSort == TmdbCollectionSort.FIRST_AIR_DATE_DESC.value
+         val voteFloor = if (ratingSort) {
+-            maxOf(base.voteCountGte ?: 0, tuning.ratingVoteFloor(mediaType))
++            base.voteCountGte ?: tuning.ratingVoteFloor(mediaType)
+         } else {
+             base.voteCountGte
+         }
+@@ -173,11 +173,11 @@ data class ResultsRefinement(
+     }
+ 
+     /**
+-     * True when a page fetched under this refinement is re-ranked by an MDBList rating afterwards:
+-     * the Rating sort with any rating source but TMDB.
++     * True when a page fetched under this refinement is re-ranked by MDBList ratings afterwards: a
++     * Rating option with a recipe ([ResultsSortOption.reranks]; TMDB's own order has none).
+      */
+     val reranksByRating: Boolean
+-        get() = sortKind == ResultsSort.RATING && tuning.ranksByMdbList
++        get() = sort?.reranks == true
+ 
+     companion object {
+         val DEFAULT = ResultsRefinement()
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
+index b3609be..88252cf 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
+@@ -1,9 +1,11 @@
+ package com.nuvio.app.features.collection
+ 
+ import com.nuvio.app.features.catalog.CatalogPage
++import com.nuvio.app.features.details.MetaExternalRating
+ import com.nuvio.app.features.home.MetaPreview
+ import com.nuvio.app.features.mdblist.MdbListMetadataService
+ import com.nuvio.app.features.mdblist.MdbListSettingsRepository
++import com.nuvio.app.features.mdblist.mdbListRatingMaximum
+ import com.nuvio.app.features.tmdb.TmdbService
+ import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
+ import com.nuvio.app.features.watchprogress.CurrentDateProvider
+@@ -54,24 +56,25 @@ object ResultsRefinementState {
+ }
+ 
+ /**
+- * Fetches the ratings a page is re-ranked by, reporting each one through `emit` ([ratingKey],
+- * rating from `provider`) as it arrives, so a timeout still keeps the ratings that came in before
+- * it. `emit` may be called from several coroutines at once. Injectable, so the re-rank's fallback
+- * rules are tested without a network (`ResultsRefinementRerankTest`).
++ * Fetches the MDBList ratings a page is re-ranked by, reporting each title's ratings for `sources`
++ * through `emit` ([ratingKey], its ratings) as they arrive, so a timeout still keeps the ones that
++ * came in before it. `emit` may be called from several coroutines at once. Injectable, so the
++ * re-rank's fallback rules are tested without a network (`ResultsRefinementRerankTest`).
+  */
+ internal fun interface ResultsRatingFetcher {
+-    suspend fun fetch(items: List<MetaPreview>, provider: String, emit: (key: String, rating: Double) -> Unit)
++    suspend fun fetch(items: List<MetaPreview>, sources: List<String>, emit: (key: String, ratings: List<MetaExternalRating>) -> Unit)
+ }
+ 
+ /**
+  * The production fetcher: MDBList through the profile's saved API key (or connected account), via
+- * [MdbListMetadataService.providerRating] and its shared ratings cache. TMDB-sourced titles carry
+- * `tmdb:<id>` ids, so they are first mapped to IMDb ids with [TmdbService.tmdbToImdb] (cached per
+- * title); only then are the rating calls started, all together, so the repository sends them as one
+- * batch request. No credential: no ratings (the caller keeps the page's order).
++ * [MdbListMetadataService.providerRatings] and its shared ratings cache (one request per title for
++ * every source, batched). TMDB-sourced titles carry `tmdb:<id>` ids, so they are first mapped to
++ * IMDb ids with [TmdbService.tmdbToImdb] (cached per title); only then are the rating calls
++ * started, all together, so the repository sends them as one batch request. No credential: no
++ * ratings (the caller keeps the page's order).
+  */
+ internal object MdbListResultsRatingFetcher : ResultsRatingFetcher {
+-    override suspend fun fetch(items: List<MetaPreview>, provider: String, emit: (key: String, rating: Double) -> Unit) {
++    override suspend fun fetch(items: List<MetaPreview>, sources: List<String>, emit: (key: String, ratings: List<MetaExternalRating>) -> Unit) {
+         val credential = MdbListSettingsRepository.snapshot().credential ?: return
+         coroutineScope {
+             val imdbIds = items.map { item -> async { imdbIdFor(item) } }.awaitAll()
+@@ -79,8 +82,9 @@ internal object MdbListResultsRatingFetcher : ResultsRatingFetcher {
+                 .mapNotNull { (item, imdbId) ->
+                     imdbId?.let { id ->
+                         async {
+-                            MdbListMetadataService.providerRating(item.type, id, provider, credential)
+-                                ?.let { rating -> emit(ratingKey(item), rating) }
++                            MdbListMetadataService.providerRatings(item.type, id, sources, credential)
++                                .takeIf { it.isNotEmpty() }
++                                ?.let { ratings -> emit(ratingKey(item), ratings) }
+                         }
+                     }
+                 }
+@@ -99,26 +103,120 @@ internal object MdbListResultsRatingFetcher : ResultsRatingFetcher {
+     private const val TMDB_ID_PREFIX = "tmdb:"
+ }
+ 
++/** One title's place under a rating sort: the 0–100 score it is ranked by and the badge text. */
++data class ResultsRatingScore(val score: Double, val display: String)
++
++/**
++ * [spec] applied to one title's [ratings] (pure): each source on 0–100, vote-weighted toward the
++ * prior when the recipe says so, then the weighted mean of the sources present. Null when fewer
++ * than `minSources` are present. A single-source recipe displays the source's own scale (IMDb
++ * "8.1", Letterboxd "3.9", Rotten Tomatoes "83%"); a blend displays its 0–100 score.
++ */
++fun ResultsRatingSpec.evaluate(ratings: List<MetaExternalRating>): ResultsRatingScore? {
++    val present = components.mapNotNull { part ->
++        ratings.firstOrNull { it.source == part.source }?.let { part to it }
++    }
++    if (present.isEmpty() || present.size < minSources) return null
++    var weighted = 0.0
++    var weights = 0.0
++    for ((part, rating) in present) {
++        val normalized = (rating.value / mdbListRatingMaximum(rating.source) * 100.0).coerceIn(0.0, 100.0)
++        // A source without a vote count counts unweighted, not as zero votes (which would pin it to the prior).
++        val votes = rating.votes?.toDouble()
++        val adjusted = if (voteWeighted && votes != null) {
++            val k = (halfConfidenceVotes[rating.source] ?: defaultHalfConfidenceVotes).toDouble()
++            if (votes + k > 0.0) (votes * normalized + k * priorScore) / (votes + k) else normalized
++        } else {
++            normalized
++        }
++        weighted += part.weight * adjusted
++        weights += part.weight
++    }
++    if (weights <= 0.0) return null
++    val score = weighted / weights
++    val display = if (components.size == 1) nativeDisplay(present.single().second) else kotlin.math.round(score).toInt().toString()
++    return ResultsRatingScore(score, display)
++}
++
++/** A rating on its own scale: one decimal on a 10 or 5 scale, a whole number (a % for Rotten Tomatoes) on 100. */
++private fun nativeDisplay(rating: MetaExternalRating): String {
++    val maximum = mdbListRatingMaximum(rating.source)
++    if (maximum <= 10.0) {
++        val tenths = kotlin.math.round(rating.value * 10).toInt()
++        return "${tenths / 10}.${tenths % 10}"
++    }
++    val whole = kotlin.math.round(rating.value).toInt()
++    return if (rating.source == MdbListMetadataService.PROVIDER_TOMATOES) "$whole%" else whole.toString()
++}
++
++/**
++ * The score badges and the "why this order" caption for the result screens (tvOS reads them while
++ * drawing a poster and the pill row). A page re-ranked under a rating sort records each title's
++ * badge here before it is returned, keyed by the sort's id, so a badge never shows under another
++ * sort. Bounded by [ResultsTuningSettings.ratingBadgeCacheSize], oldest first.
++ */
++object ResultsRatingScores {
++    private val lock = SynchronizedObject()
++    private val badges = LinkedHashMap<String, String>()
++
++    internal fun record(sortId: String, badge: String, scores: Map<String, ResultsRatingScore>, capacity: Int) {
++        if (capacity <= 0) return
++        synchronized(lock) {
++            scores.forEach { (key, score) ->
++                val entry = entryKey(sortId, key)
++                badges.remove(entry)
++                badges[entry] = "$badge ${score.display}"
++            }
++            while (badges.size > capacity) badges.remove(badges.keys.first())
++        }
++    }
++
++    /** The badge for [preview] under the active sort ("MC 88"), or null. */
++    fun badge(preview: MetaPreview): String? = badgeFor(preview, ResultsRefinementState.current)
++
++    internal fun badgeFor(preview: MetaPreview, refinement: ResultsRefinement): String? {
++        val sort = refinement.sort?.takeIf { it.reranks && !it.badge.isNullOrBlank() } ?: return null
++        return synchronized(lock) { badges[entryKey(sort.id, ratingKey(preview))] }
++    }
++
++    /**
++     * The caption for the active sort, or null when it is not a rating sort. Without an MDBList key
++     * (or connection) a re-ranking sort says so instead of naming weights it cannot apply.
++     */
++    fun caption(): String? {
++        val refinement = ResultsRefinementState.current
++        val sort = refinement.sort ?: return null
++        if (sort.reranks && MdbListSettingsRepository.snapshot().credential == null) {
++            return "Connect MDBList in Settings to sort by ${sort.label}"
++        }
++        return sort.caption(refinement.tuning)
++    }
++
++    private fun entryKey(sortId: String, key: String) = "$sortId|$key"
++}
++
+ /**
+- * The Rating sort's second step: re-ranks one fetched page by the profile's chosen rating source
+- * ([ResultsTuningSettings.ratingSource]), highest first and stable, unrated titles after the rated
+- * ones in their fetched order ([rerankedByRating]). Never blocks or empties the page: no credential
+- * or an error keeps the page exactly as fetched (TMDB's order); at
+- * [ResultsTuningSettings.ratingTimeoutSeconds] the ratings that arrived so far are used and every
+- * other title counts as unrated. A no-op unless [ResultsRefinement.reranksByRating].
++ * A rating sort's second step: re-ranks one fetched page by the chosen option's recipe
++ * ([ResultsSortOption.rating]), highest first and stable, unrated titles after the rated ones in
++ * their fetched order ([rerankedByRating]), and records the badges ([ResultsRatingScores]). Never
++ * blocks or empties the page: no credential or an error keeps the page exactly as fetched (TMDB's
++ * order); at [ResultsTuningSettings.ratingTimeoutSeconds] the ratings that arrived so far are used
++ * and every other title counts as unrated. A no-op unless [ResultsRefinement.reranksByRating].
+  */
+ internal suspend fun CatalogPage.rerankedForRatingSource(
+     refinement: ResultsRefinement,
+     fetcher: ResultsRatingFetcher = MdbListResultsRatingFetcher,
+ ): CatalogPage {
+-    if (!refinement.reranksByRating || items.size < 2) return this
++    val option = refinement.sort
++    val spec = option?.rating
++    if (!refinement.reranksByRating || option == null || spec == null || items.isEmpty()) return this
+     val timeoutMillis = (refinement.tuning.ratingTimeoutSeconds * MILLIS_PER_SECOND).toLong()
+     val lock = SynchronizedObject()
+-    val arrived = mutableMapOf<String, Double>()
++    val arrived = mutableMapOf<String, ResultsRatingScore>()
+     try {
+         withTimeoutOrNull(timeoutMillis) {
+-            fetcher.fetch(items, refinement.tuning.ratingSource) { key, rating ->
+-                synchronized(lock) { arrived[key] = rating }
++            fetcher.fetch(items, spec.sources) { key, ratings ->
++                spec.evaluate(ratings)?.let { score -> synchronized(lock) { arrived[key] = score } }
+             }
+         }
+     } catch (error: CancellationException) {
+@@ -126,8 +224,12 @@ internal suspend fun CatalogPage.rerankedForRatingSource(
+     } catch (error: Throwable) {
+         return this
+     }
+-    val ratings = synchronized(lock) { arrived.toMap() }
+-    val reranked = rerankedByRating(items, ratings)
++    val scores = synchronized(lock) { arrived.toMap() }
++    option.badge?.takeIf { it.isNotBlank() }?.let { badge ->
++        ResultsRatingScores.record(option.id, badge, scores, refinement.tuning.ratingBadgeCacheSize)
++    }
++    if (items.size < 2) return this
++    val reranked = rerankedByRating(items, scores.mapValues { it.value.score })
+     return if (reranked == items) this else copy(items = reranked)
+ }
+ 
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningRepository.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningRepository.kt
+index 0d15944..52c1c12 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningRepository.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningRepository.kt
+@@ -53,8 +53,6 @@ object ResultsTuningRepository {
+         return _uiState.value
+     }
+ 
+-    fun setRatingSource(id: String) = update { it.copy(ratingSource = id.trim()) }
+-
+     fun setMovieRatingVoteFloor(value: Int) = update { it.copy(movieRatingVoteFloor = value) }
+ 
+     fun setTvRatingVoteFloor(value: Int) = update { it.copy(tvRatingVoteFloor = value) }
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
+index f983ad6..2eac260 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
+@@ -10,8 +10,8 @@ import kotlinx.serialization.Serializable
+  * [ResultsTuningRepository] and synced through the Nuvio account in the profile settings blob
+  * (`sync_push_profile_settings_blob` / `sync_pull_profile_settings_blob`, feature key
+  * `results_tuning_settings`, a JSON object holding any subset of the keys below; a missing key reads
+- * as today's default). The defaults here ARE today's values (the vote floors raised to 1000 / 300 on
+- * the owner's ask), so an empty object behaves exactly like the build did before this group existed.
++ * as today's default). The defaults here are the owner's chosen values (2026-12-01: named rating blends
++ * in the Sort pill, folder vote floors first), so an empty object is the current build's behaviour.
+  *
+  * The rules that read these stay pure: [ResultsRefinement] carries the group it was resolved with,
+  * and the tests construct their own.
+@@ -19,16 +19,21 @@ import kotlinx.serialization.Serializable
+ @Serializable
+ data class ResultsTuningSettings(
+     /**
+-     * The rating the Rating sort ranks by: an MDBList provider id (`imdb`, `tomatoes`, `metacritic`,
+-     * or any other id MDBList returns), or [RATING_SOURCE_TMDB] for TMDB's own `vote_average` order.
++     * The rating sources' display names, by MDBList provider id: the "why this order" caption names
++     * a blend's sources with these. A source missing here shows its id.
+      */
+-    @SerialName("rating_source") val ratingSource: String = MdbListMetadataService.PROVIDER_IMDB,
+-    /** The choices the TV's Rating Source picker offers, in order. */
+     @SerialName("rating_sources") val ratingSources: List<ResultsChoice> = DEFAULT_RATING_SOURCES,
+-    /** Minimum TMDB votes behind a Discover rating sort for movies (a folder's own higher floor wins). */
+-    @SerialName("movie_rating_vote_floor") val movieRatingVoteFloor: Int = 1000,
++    /**
++     * Minimum TMDB votes behind a Discover rating sort for movies, used only when the folder has no
++     * vote minimum of its own (2026-12-01: a folder's own floor wins, so small catalogues still sort).
++     */
++    @SerialName("movie_rating_vote_floor") val movieRatingVoteFloor: Int = 100,
+     /** The same for series. */
+-    @SerialName("tv_rating_vote_floor") val tvRatingVoteFloor: Int = 300,
++    @SerialName("tv_rating_vote_floor") val tvRatingVoteFloor: Int = 50,
++    /** How many titles' score badges are remembered (a memory bound; the oldest go first). */
++    @SerialName("rating_badge_cache_size") val ratingBadgeCacheSize: Int = 4000,
++    /** How long the "why this order" caption stays up after a rating sort is picked. */
++    @SerialName("rating_caption_seconds") val ratingCaptionSeconds: Double = 6.0,
+     /** How long a page waits for its MDBList ratings before it keeps the TMDB order. */
+     @SerialName("rating_timeout_seconds") val ratingTimeoutSeconds: Double = 4.0,
+     /** The Year pill's presets, in menu order ("Any" and "Custom years…" are built in). */
+@@ -42,9 +47,8 @@ data class ResultsTuningSettings(
+     @SerialName("top_shelf") val topShelf: TopShelfTuning = TopShelfTuning(),
+     @SerialName("live_stream") val liveStream: LiveStreamTuning = LiveStreamTuning(),
+ ) {
+-    /** True when the Rating sort should be re-ranked by an MDBList rating (anything but TMDB). */
+-    val ranksByMdbList: Boolean
+-        get() = ratingSource.isNotBlank() && ratingSource != RATING_SOURCE_TMDB
++    /** A rating source's display name ([ratingSources]), else its id. */
++    fun ratingSourceLabel(id: String): String = ratingSources.firstOrNull { it.id == id }?.label ?: id
+ 
+     /**
+      * The Custom years entry's parse: blank → 0 (an open bound), a whole number from
+@@ -69,30 +73,33 @@ data class ResultsTuningSettings(
+     fun sanitized(): ResultsTuningSettings {
+         val defaults = ResultsTuningSettings()
+         return copy(
+-            ratingSource = ratingSource.trim().ifEmpty { defaults.ratingSource },
+             ratingSources = ratingSources.filter { it.id.isNotBlank() }.distinctBy { it.id },
+             movieRatingVoteFloor = movieRatingVoteFloor.takeIf { it >= 0 } ?: defaults.movieRatingVoteFloor,
+             tvRatingVoteFloor = tvRatingVoteFloor.takeIf { it >= 0 } ?: defaults.tvRatingVoteFloor,
++            ratingBadgeCacheSize = ratingBadgeCacheSize.takeIf { it >= 0 } ?: defaults.ratingBadgeCacheSize,
++            ratingCaptionSeconds = ratingCaptionSeconds.takeIf { it >= 0.0 && it.isFinite() } ?: defaults.ratingCaptionSeconds,
+             ratingTimeoutSeconds = ratingTimeoutSeconds.takeIf { it > 0.0 && it.isFinite() } ?: defaults.ratingTimeoutSeconds,
+             yearPresets = yearPresets
+                 .filter { it.id.isNotBlank() && it.id != ResultsRefinement.ANY_YEAR_ID && it.id != ResultsRefinement.CUSTOM_YEAR_ID }
+                 .distinctBy { it.id },
+             customYearMin = if (customYearMin <= customYearMax) customYearMin else defaults.customYearMin,
+             customYearMax = if (customYearMin <= customYearMax) customYearMax else defaults.customYearMax,
+-            sortOptions = sortOptions.filter { it.id.isNotBlank() }.distinctBy { it.id },
++            sortOptions = sortOptions.filter { it.id.isNotBlank() }.distinctBy { it.id }.map { it.sanitized() },
+             topShelf = topShelf.sanitized(defaults.topShelf),
+             liveStream = liveStream,
+         )
+     }
+ 
+     companion object {
+-        /** [ratingSource] value meaning "TMDB's own order" (no MDBList re-rank). */
++        /** The TMDB rating source id (MDBList reports it too; the TMDB sort uses TMDB's own order). */
+         const val RATING_SOURCE_TMDB = "tmdb"
+ 
+         val DEFAULT_RATING_SOURCES = listOf(
+             ResultsChoice(MdbListMetadataService.PROVIDER_IMDB, "IMDb"),
+-            ResultsChoice(MdbListMetadataService.PROVIDER_TOMATOES, "Rotten Tomatoes"),
+             ResultsChoice(MdbListMetadataService.PROVIDER_METACRITIC, "Metacritic"),
++            ResultsChoice(MdbListMetadataService.PROVIDER_LETTERBOXD, "Letterboxd"),
++            ResultsChoice(MdbListMetadataService.PROVIDER_TOMATOES, "Rotten Tomatoes"),
++            ResultsChoice(MdbListMetadataService.PROVIDER_TRAKT, "Trakt"),
+             ResultsChoice(RATING_SOURCE_TMDB, "TMDB"),
+         )
+ 
+@@ -107,6 +114,34 @@ data class ResultsTuningSettings(
+             ResultsYearPresetSpec(id = "older", label = "Older (before 1980)", to = 1979),
+         )
+ 
++        /** Menu sections of the Sort pill (a null section is the top group). */
++        const val SECTION_BLENDED = "Blended"
++        const val SECTION_BY_SOURCE = "By source"
++
++        private val VOTE_AVERAGE = TmdbCollectionSort.VOTE_AVERAGE_DESC.value
++        /**
++         * A blend re-ranks each fetched page; the pages come in TMDB's most-voted order, so the first
++         * page is the best-known titles ranked by the blend, not obscure ten-vote 9.5s.
++         */
++        private val VOTE_COUNT = TmdbCollectionSort.VOTE_COUNT_DESC.value
++
++        private fun c(source: String, weight: Double) = ResultsRatingComponent(source, weight)
++        private const val IMDB = MdbListMetadataService.PROVIDER_IMDB
++        private const val MC = MdbListMetadataService.PROVIDER_METACRITIC
++        private const val LB = MdbListMetadataService.PROVIDER_LETTERBOXD
++        private const val RT = MdbListMetadataService.PROVIDER_TOMATOES
++        private const val TRAKT = MdbListMetadataService.PROVIDER_TRAKT
++
++        private fun blend(id: String, label: String, badge: String, spec: ResultsRatingSpec) = ResultsSortOption(
++            id = id, label = label, kind = ResultsSort.RATING, tmdbMovieSort = VOTE_COUNT, tmdbTvSort = VOTE_COUNT,
++            section = SECTION_BLENDED, badge = badge, rating = spec,
++        )
++
++        private fun single(source: String, label: String, badge: String) = ResultsSortOption(
++            id = "rating_$source", label = label, kind = ResultsSort.RATING, tmdbMovieSort = VOTE_COUNT, tmdbTvSort = VOTE_COUNT,
++            section = SECTION_BY_SOURCE, badge = badge, rating = ResultsRatingSpec(components = listOf(c(source, 1.0))),
++        )
++
+         val DEFAULT_SORT_OPTIONS = listOf(
+             ResultsSortOption(id = ResultsRefinement.ORIGINAL_SORT_ID, label = "Original", kind = ResultsSort.ORIGINAL),
+             ResultsSortOption(
+@@ -117,25 +152,45 @@ data class ResultsTuningSettings(
+                 tmdbTvSort = TmdbCollectionSort.POPULAR_DESC.value,
+             ),
+             ResultsSortOption(
+-                id = "rating",
+-                label = "Rating",
+-                kind = ResultsSort.RATING,
+-                tmdbMovieSort = TmdbCollectionSort.VOTE_AVERAGE_DESC.value,
+-                tmdbTvSort = TmdbCollectionSort.VOTE_AVERAGE_DESC.value,
++                id = "release_date",
++                label = "Newest",
++                kind = ResultsSort.RELEASE_DATE,
++                tmdbMovieSort = TmdbCollectionSort.RELEASE_DATE_DESC.value,
++                tmdbTvSort = TmdbCollectionSort.FIRST_AIR_DATE_DESC.value,
+             ),
+             ResultsSortOption(
+                 id = "vote_count",
+-                label = "Vote count",
++                label = "Most Voted",
+                 kind = ResultsSort.VOTE_COUNT,
+                 tmdbMovieSort = TmdbCollectionSort.VOTE_COUNT_DESC.value,
+                 tmdbTvSort = TmdbCollectionSort.VOTE_COUNT_DESC.value,
+             ),
++            blend("best_overall", "Best Overall", "Best", ResultsRatingSpec(
++                components = listOf(c(MC, 30.0), c(LB, 25.0), c(IMDB, 25.0), c(RT, 20.0)), minSources = 2,
++            )),
++            blend("critics_picks", "Critics' Picks", "Critics", ResultsRatingSpec(
++                components = listOf(c(MC, 45.0), c(RT, 25.0), c(LB, 20.0), c(IMDB, 10.0)), minSources = 2,
++            )),
++            blend("crowd_favorites", "Crowd Favorites", "Crowd", ResultsRatingSpec(
++                components = listOf(c(IMDB, 40.0), c(LB, 30.0), c(TRAKT, 15.0), c(MC, 15.0)), minSources = 2,
++            )),
++            blend("most_trusted", "Most Trusted", "Trusted", ResultsRatingSpec(
++                components = listOf(c(MC, 30.0), c(LB, 25.0), c(IMDB, 25.0), c(RT, 20.0)), minSources = 2,
++                voteWeighted = true,
++                // Votes at which a source's score counts half its own, half the prior: critic
++                // sources have tens of reviews, audience sites thousands of votes.
++                halfConfidenceVotes = mapOf(IMDB to 5000, LB to 5000, TRAKT to 1000, RT to 40, MC to 15),
++            )),
++            single(IMDB, "IMDb", "IMDb"),
++            single(MC, "Metacritic", "MC"),
++            single(LB, "Letterboxd", "LB"),
++            single(RT, "Rotten Tomatoes", "RT"),
++            single(TRAKT, "Trakt", "Trakt"),
++            // TMDB: no components, so no MDBList re-rank; TMDB's own vote_average order.
+             ResultsSortOption(
+-                id = "release_date",
+-                label = "Release date",
+-                kind = ResultsSort.RELEASE_DATE,
+-                tmdbMovieSort = TmdbCollectionSort.RELEASE_DATE_DESC.value,
+-                tmdbTvSort = TmdbCollectionSort.FIRST_AIR_DATE_DESC.value,
++                id = "rating_tmdb", label = "TMDB", kind = ResultsSort.RATING,
++                tmdbMovieSort = VOTE_AVERAGE, tmdbTvSort = VOTE_AVERAGE,
++                section = SECTION_BY_SOURCE, rating = ResultsRatingSpec(),
+             ),
+         )
+ 
+@@ -190,9 +245,77 @@ data class ResultsSortOption(
+     val kind: ResultsSort = ResultsSort.ORIGINAL,
+     @SerialName("tmdb_movie_sort") val tmdbMovieSort: String? = null,
+     @SerialName("tmdb_tv_sort") val tmdbTvSort: String? = null,
++    /** The Sort menu section it is listed under; null = the top group. */
++    val section: String? = null,
++    /** The short name on a poster's score badge while this sort is on ("MC" → "MC 88"); null = no badge. */
++    val badge: String? = null,
++    /** A rating sort's recipe: which MDBList ratings, how they are weighted. Null with kind RATING = TMDB order. */
++    val rating: ResultsRatingSpec? = null,
+ ) {
+     fun tmdbSort(mediaType: TmdbCollectionMediaType): String? =
+         (if (mediaType == TmdbCollectionMediaType.TV) tmdbTvSort else tmdbMovieSort)?.trim()?.takeIf { it.isNotEmpty() }
++
++    /** True when pages fetched under this option are re-ranked by MDBList ratings. */
++    val reranks: Boolean
++        get() = kind == ResultsSort.RATING && rating?.components?.isNotEmpty() == true
++
++    /**
++     * The "why this order" caption: the blend and its weights as percentages ("Critics' Picks ·
++     * Metacritic 45 · Rotten Tomatoes 25 · …"), a single source as "<label> rating, highest first".
++     * Null for sorts that are not ratings.
++     */
++    fun caption(tuning: ResultsTuningSettings): String? {
++        if (kind != ResultsSort.RATING) return null
++        val parts = rating?.components.orEmpty()
++        if (parts.size <= 1) return "$label rating, highest first"
++        val total = parts.sumOf { it.weight }.takeIf { it > 0 } ?: return label
++        val weights = parts.joinToString(CAPTION_SEPARATOR) { part ->
++            "${tuning.ratingSourceLabel(part.source)} ${kotlin.math.round(part.weight / total * 100).toInt()}"
++        }
++        val tail = if (rating?.voteWeighted == true) "${CAPTION_SEPARATOR}weighted by vote count" else ""
++        return "$label$CAPTION_SEPARATOR$weights$tail"
++    }
++
++    internal fun sanitized(): ResultsSortOption = copy(rating = rating?.sanitized())
++}
++
++/** Between the caption's parts ("Critics' Picks · Metacritic 45 · …"); punctuation, not a tunable. */
++private const val CAPTION_SEPARATOR = " \u00B7 "
++
++/** One source in a rating blend: an MDBList provider id and its relative weight. */
++@Serializable
++data class ResultsRatingComponent(
++    val source: String,
++    val weight: Double = 1.0,
++)
++
++/**
++ * A rating sort's recipe. Each source's rating is put on 0–100 ([mdbListRatingMaximum]); with
++ * [voteWeighted], a source with few votes is pulled toward [priorScore] (a Bayesian average:
++ * `(votes × score + k × prior) / (votes + k)`, k = [halfConfidenceVotes] for that source, else
++ * [defaultHalfConfidenceVotes]). The blend is the weighted mean of the sources a title has, and a
++ * title with fewer than [minSources] of them is unrated (it keeps its place after the rated ones).
++ */
++@Serializable
++data class ResultsRatingSpec(
++    val components: List<ResultsRatingComponent> = emptyList(),
++    @SerialName("min_sources") val minSources: Int = 1,
++    @SerialName("vote_weighted") val voteWeighted: Boolean = false,
++    @SerialName("half_confidence_votes") val halfConfidenceVotes: Map<String, Int> = emptyMap(),
++    @SerialName("default_half_confidence_votes") val defaultHalfConfidenceVotes: Int = 100,
++    @SerialName("prior_score") val priorScore: Double = 60.0,
++) {
++    /** The MDBList providers this recipe reads. */
++    val sources: List<String>
++        get() = components.map { it.source }
++
++    internal fun sanitized(): ResultsRatingSpec = copy(
++        components = components.filter { it.source.isNotBlank() && it.weight.isFinite() && it.weight > 0.0 }.distinctBy { it.source },
++        minSources = minSources.coerceAtLeast(1),
++        halfConfidenceVotes = halfConfidenceVotes.filterValues { it >= 0 },
++        defaultHalfConfidenceVotes = defaultHalfConfidenceVotes.coerceAtLeast(0),
++        priorScore = priorScore.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 60.0,
++    )
+ }
+ 
+ /** A plain text substitution applied to a URL (the Top Shelf's backdrop size swap). */
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/details/MetaDetailsModels.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/details/MetaDetailsModels.kt
+index 4f10a52..0f241ee 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/details/MetaDetailsModels.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/details/MetaDetailsModels.kt
+@@ -64,6 +64,8 @@ data class MetaExternalRating(
+     val value: Double,
+     // Upstream 177f4b5c: Rotten Tomatoes certified-fresh / verified-hot (from MDBList keywords).
+     val isCertified: Boolean = false,
++    /** How many votes (or critic reviews) stand behind [value], when MDBList reports it. */
++    val votes: Int? = null,
+ )
+ 
+ data class MetaTrailer(
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListMetadataService.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListMetadataService.kt
+index 37feb8c..5d14af6 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListMetadataService.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListMetadataService.kt
+@@ -105,6 +105,24 @@ object MdbListMetadataService {
+         ).firstOrNull()?.value
+     }
+ 
++    /**
++     * Every rating MDBList has for [imdbId] among [providers] (one coalesced request for all of
++     * them, the same cache as [providerRating]), with vote counts where reported.
++     */
++    internal suspend fun providerRatings(
++        metaType: String,
++        imdbId: String,
++        providers: List<String>,
++        credential: MdbListRatingsCredential,
++    ): List<MetaExternalRating> = swallowRepositoryCancellation<List<MetaExternalRating>>(emptyList()) {
++        repository.getRatings(
++            mediaType = toMdbListMediaType(metaType),
++            imdbId = imdbId,
++            credential = credential,
++            providers = providers,
++        )
++    }
++
+     /** The IMDb `tt` id inside [value] (a Stremio id such as `tt0111161` or `tt0111161:1:2`), if any. */
+     internal fun imdbIdOf(value: String?): String? = extractImdbId(value)
+ 
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListRatingsDecoder.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListRatingsDecoder.kt
+index c17be50..878b2e7 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListRatingsDecoder.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/mdblist/MdbListRatingsDecoder.kt
+@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonElement
+ import kotlinx.serialization.json.JsonObject
+ import kotlinx.serialization.json.JsonPrimitive
+ import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.doubleOrNull
+ 
+ private val ratingJson = Json { ignoreUnknownKeys = true }
+ 
+@@ -53,11 +54,7 @@ private data class MediaRatings(
+                 PROVIDER_TRAKT, PROVIDER_LETTERBOXD -> rating.source
+                 else -> return@mapNotNull null
+             }
+-            val maximum = when (source) {
+-                PROVIDER_IMDB, PROVIDER_MAL -> 10.0
+-                PROVIDER_LETTERBOXD -> 5.0
+-                else -> 100.0
+-            }
++            val maximum = mdbListRatingMaximum(source)
+             val rawValue = rating.value?.takeIf { it >= 0 } ?: return@mapNotNull null
+             val value = if (source == PROVIDER_LETTERBOXD && rating.score != null) rating.score / 20.0 else rawValue
+             if (value !in 0.0..maximum) return@mapNotNull null
+@@ -69,6 +66,7 @@ private data class MediaRatings(
+                     PROVIDER_AUDIENCE -> "certified-hot" in keywordNames
+                     else -> false
+                 },
++                votes = rating.votes?.doubleOrNull?.takeIf { it.isFinite() && it >= 0 }?.let { minOf(it, Int.MAX_VALUE.toDouble()).toInt() },
+             )
+         }.distinctBy { it.source }
+     }
+@@ -79,4 +77,14 @@ private data class SourceRating(
+     val source: String,
+     val value: Double? = null,
+     val score: Double? = null,
++    /** Lenient: a non-number never fails the ratings decode (the Details page reads it too). */
++    val votes: JsonPrimitive? = null,
+ )
++
++/** The top of [source]'s scale as [MetaExternalRating.value] carries it (IMDb 10, Letterboxd 5, the rest 100). */
++internal fun mdbListRatingMaximum(source: String): Double =
++    when (source) {
++        PROVIDER_IMDB, PROVIDER_MAL -> 10.0
++        PROVIDER_LETTERBOXD -> 5.0
++        else -> 100.0
++    }
+diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementBlendTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementBlendTest.kt
+new file mode 100644
+index 0000000..987789d
+--- /dev/null
++++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementBlendTest.kt
+@@ -0,0 +1,114 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.details.MetaExternalRating
++import com.nuvio.app.features.home.MetaPreview
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertNull
++import kotlin.test.assertTrue
++
++/**
++ * The rating sorts' recipes (`ResultsRatingSpec.evaluate`), the named defaults and their captions,
++ * and the badge store. Named `ResultsRefinement*` so CI runs it.
++ */
++class ResultsRefinementBlendTest {
++
++    private val defaults = ResultsTuningSettings.DEFAULT
++    private fun option(id: String) = defaults.sortOptions.first { it.id == id }
++    private fun spec(id: String) = option(id).rating!!
++    private fun r(source: String, value: Double, votes: Int? = null) = MetaExternalRating(source, value, votes = votes)
++
++    @Test
++    fun `the Sort menu lists the plain sorts, the four blends, then every single source`() {
++        assertEquals(
++            listOf(
++                "original", "popularity", "release_date", "vote_count",
++                "best_overall", "critics_picks", "crowd_favorites", "most_trusted",
++                "rating_imdb", "rating_metacritic", "rating_letterboxd", "rating_tomatoes", "rating_trakt", "rating_tmdb",
++            ),
++            defaults.sortOptions.map { it.id },
++        )
++        assertEquals(listOf("Best Overall", "Critics' Picks", "Crowd Favorites", "Most Trusted"),
++            defaults.sortOptions.filter { it.section == ResultsTuningSettings.SECTION_BLENDED }.map { it.label })
++        assertTrue(defaults.sortOptions.filter { it.section == null }.none { it.reranks })
++        assertTrue(!option("rating_tmdb").reranks, "TMDB keeps TMDB's own order")
++    }
++
++    @Test
++    fun `each source is put on 0 to 100 before the weighted mean`() {
++        // Best Overall: MC 30, LB 25, IMDb 25, RT 20.
++        val score = spec("best_overall").evaluate(listOf(r("metacritic", 80.0), r("letterboxd", 4.0), r("imdb", 8.0), r("tomatoes", 90.0)))!!
++        assertEquals((30 * 80.0 + 25 * 80.0 + 25 * 80.0 + 20 * 90.0) / 100, score.score, 1e-9)
++        assertEquals("82", score.display)
++    }
++
++    @Test
++    fun `missing sources drop out of the mean, and under min sources the title is unrated`() {
++        val critics = spec("critics_picks")
++        val two = critics.evaluate(listOf(r("metacritic", 90.0), r("imdb", 7.0)))!!
++        assertEquals((45 * 90.0 + 10 * 70.0) / 55, two.score, 1e-9)
++        assertNull(critics.evaluate(listOf(r("metacritic", 90.0))), "one source is not a consensus")
++        assertNull(critics.evaluate(emptyList()))
++    }
++
++    @Test
++    fun `a single source shows its own scale`() {
++        assertEquals("8.1", spec("rating_imdb").evaluate(listOf(r("imdb", 8.1)))!!.display)
++        assertEquals("3.9", spec("rating_letterboxd").evaluate(listOf(r("letterboxd", 3.9)))!!.display)
++        assertEquals("83%", spec("rating_tomatoes").evaluate(listOf(r("tomatoes", 83.0)))!!.display)
++        assertEquals("74", spec("rating_metacritic").evaluate(listOf(r("metacritic", 74.0)))!!.display)
++    }
++
++    @Test
++    fun `Most Trusted pulls a thinly voted score toward the prior`() {
++        val trusted = spec("most_trusted")
++        val wellKnown = trusted.evaluate(listOf(r("imdb", 7.9, votes = 500_000), r("metacritic", 79.0, votes = 50)))!!
++        val obscure = trusted.evaluate(listOf(r("imdb", 8.4, votes = 2_000), r("metacritic", 84.0, votes = 3)))!!
++        assertTrue(wellKnown.score > obscure.score, "7.9 from 500k votes beats 8.4 from 2k: $wellKnown vs $obscure")
++        // Unweighted, the obscure title would win.
++        val best = spec("best_overall")
++        assertTrue(best.evaluate(listOf(r("imdb", 8.4), r("metacritic", 84.0)))!!.score >
++            best.evaluate(listOf(r("imdb", 7.9), r("metacritic", 79.0)))!!.score)
++    }
++
++    @Test
++    fun `a source with no vote count counts unweighted, not as zero votes`() {
++        val ratings = listOf(r("imdb", 8.0), r("metacritic", 70.0))
++        assertEquals(spec("best_overall").evaluate(ratings)!!.score, spec("most_trusted").evaluate(ratings)!!.score, 1e-9)
++    }
++
++    @Test
++    fun `the caption names the blend and its weights as percentages`() {
++        assertEquals("Critics' Picks \u00B7 Metacritic 45 \u00B7 Rotten Tomatoes 25 \u00B7 Letterboxd 20 \u00B7 IMDb 10",
++            option("critics_picks").caption(defaults))
++        assertEquals("Most Trusted \u00B7 Metacritic 30 \u00B7 Letterboxd 25 \u00B7 IMDb 25 \u00B7 Rotten Tomatoes 20 \u00B7 weighted by vote count",
++            option("most_trusted").caption(defaults))
++        assertEquals("IMDb rating, highest first", option("rating_imdb").caption(defaults))
++        assertNull(option("popularity").caption(defaults))
++    }
++
++    @Test
++    fun `nonsense recipe values are sanitized`() {
++        val bad = ResultsRatingSpec(
++            components = listOf(ResultsRatingComponent("imdb", -1.0), ResultsRatingComponent("", 5.0), ResultsRatingComponent("metacritic", 2.0)),
++            minSources = 0, priorScore = 400.0,
++        ).sanitized()
++        assertEquals(listOf("metacritic"), bad.sources)
++        assertEquals(1, bad.minSources)
++        assertEquals(100.0, bad.priorScore)
++    }
++
++    @Test
++    fun `badges are kept per sort and bounded`() {
++        val a = MetaPreview(id = "a", type = "movie", name = "a")
++        val b = MetaPreview(id = "b", type = "movie", name = "b")
++        val critics = ResultsRefinement.fromKeys("any", 0, 0, "critics_picks", defaults)
++        val imdb = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", defaults)
++        ResultsRatingScores.record("critics_picks", "Critics", mapOf(ratingKey(a) to ResultsRatingScore(91.0, "91")), capacity = 1)
++        assertEquals("Critics 91", ResultsRatingScores.badgeFor(a, critics))
++        ResultsRatingScores.record("critics_picks", "Critics", mapOf(ratingKey(b) to ResultsRatingScore(80.0, "80")), capacity = 1)
++        assertNull(ResultsRatingScores.badgeFor(a, critics), "the oldest badge went first")
++        assertEquals("Critics 80", ResultsRatingScores.badgeFor(b, critics))
++        assertNull(ResultsRatingScores.badgeFor(b, imdb), "a badge never shows under another sort")
++    }
++}
+diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
+index 541ea1b..d40b5af 100644
+--- a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
++++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
+@@ -1,6 +1,7 @@
+ package com.nuvio.app.features.collection
+ 
+ import com.nuvio.app.features.catalog.CatalogPage
++import com.nuvio.app.features.details.MetaExternalRating
+ import com.nuvio.app.features.home.MetaPreview
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.test.runTest
+@@ -22,7 +23,9 @@ class ResultsRefinementRerankTest {
+ 
+     private fun ratings(vararg pairs: Pair<String, Double>) = pairs.associate { (id, value) -> "movie:$id" to value }
+ 
+-    private val rating = ResultsRefinement.fromKeys("any", 0, 0, "rating", ResultsTuningSettings.DEFAULT)
++    private val rating = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", ResultsTuningSettings.DEFAULT)
++
++    private fun imdb(value: Double) = listOf(MetaExternalRating("imdb", value))
+ 
+     // region Pure order
+ 
+@@ -51,7 +54,7 @@ class ResultsRefinementRerankTest {
+ 
+     /** A fetcher that answers [answer] at once. */
+     private fun answering(answer: Map<String, Double>) =
+-        ResultsRatingFetcher { _, _, emit -> answer.forEach { (key, rating) -> emit(key, rating) } }
++        ResultsRatingFetcher { _, _, emit -> answer.forEach { (key, rating) -> emit(key, imdb(rating)) } }
+ 
+     private val failing = ResultsRatingFetcher { _, _, _ -> error("must not be called") }
+ 
+@@ -64,11 +67,14 @@ class ResultsRefinementRerankTest {
+     }
+ 
+     @Test
+-    fun `the chosen rating source is what is asked for`() = runTest {
+-        var asked: String? = null
+-        val tomatoes = ResultsRefinement.fromKeys("any", 0, 0, "rating", ResultsTuningSettings.DEFAULT.copy(ratingSource = "tomatoes"))
+-        page("a", "b").rerankedForRatingSource(tomatoes) { _, provider, _ -> asked = provider }
+-        assertEquals("tomatoes", asked)
++    fun `the chosen sort's sources are what is asked for`() = runTest {
++        var asked: List<String>? = null
++        val tomatoes = ResultsRefinement.fromKeys("any", 0, 0, "rating_tomatoes", ResultsTuningSettings.DEFAULT)
++        page("a", "b").rerankedForRatingSource(tomatoes) { _, sources, _ -> asked = sources }
++        assertEquals(listOf("tomatoes"), asked)
++        val critics = ResultsRefinement.fromKeys("any", 0, 0, "critics_picks", ResultsTuningSettings.DEFAULT)
++        page("a", "b").rerankedForRatingSource(critics) { _, sources, _ -> asked = sources }
++        assertEquals(listOf("metacritic", "tomatoes", "letterboxd", "imdb"), asked)
+     }
+ 
+     @Test
+@@ -80,24 +86,24 @@ class ResultsRefinementRerankTest {
+     @Test
+     fun `no answer within the tuned timeout keeps the fetched order`() = runTest {
+         val original = page("a", "b", "c")
+-        val slow = ResultsRatingFetcher { _, _, emit -> delay(10_000); emit("movie:c", 9.0) }
++        val slow = ResultsRatingFetcher { _, _, emit -> delay(10_000); emit("movie:c", imdb(9.0)) }
+         assertSame(original, original.rerankedForRatingSource(rating, slow))
+     }
+ 
+     @Test
+     fun `ratings that arrived before the timeout are kept and the rest count as unrated`() = runTest {
+         val partly = ResultsRatingFetcher { _, _, emit ->
+-            emit("movie:b", 9.0)
++            emit("movie:b", imdb(9.0))
+             delay(10_000)
+-            emit("movie:c", 9.5)
++            emit("movie:c", imdb(9.5))
+         }
+         assertEquals(listOf("b", "a", "c"), page("a", "b", "c").rerankedForRatingSource(rating, partly).items.map { it.id })
+     }
+ 
+     @Test
+     fun `an answer inside the tuned timeout is used`() = runTest {
+-        val patient = ResultsRefinement.fromKeys("any", 0, 0, "rating", ResultsTuningSettings.DEFAULT.copy(ratingTimeoutSeconds = 30.0))
+-        val slow = ResultsRatingFetcher { _, _, emit -> delay(10_000); emit("movie:c", 9.0) }
++        val patient = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", ResultsTuningSettings.DEFAULT.copy(ratingTimeoutSeconds = 30.0))
++        val slow = ResultsRatingFetcher { _, _, emit -> delay(10_000); emit("movie:c", imdb(9.0)) }
+         assertEquals(listOf("c", "a", "b"), page("a", "b", "c").rerankedForRatingSource(patient, slow).items.map { it.id })
+     }
+ 
+@@ -109,7 +115,7 @@ class ResultsRefinementRerankTest {
+ 
+     @Test
+     fun `TMDB as the source, or another sort, never fetches`() = runTest {
+-        val tmdb = ResultsRefinement.fromKeys("any", 0, 0, "rating", ResultsTuningSettings.DEFAULT.copy(ratingSource = "tmdb"))
++        val tmdb = ResultsRefinement.fromKeys("any", 0, 0, "rating_tmdb", ResultsTuningSettings.DEFAULT)
+         val popularity = ResultsRefinement.fromKeys("any", 0, 0, "popularity", ResultsTuningSettings.DEFAULT)
+         val original = page("a", "b")
+         assertSame(original, original.rerankedForRatingSource(tmdb, failing))
+diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt
+index 81fe8e9..9c013b9 100644
+--- a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt
++++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt
+@@ -41,7 +41,11 @@ class ResultsRefinementTest {
+         to: Int? = null,
+         sort: ResultsSort = ResultsSort.ORIGINAL,
+         tuning: ResultsTuningSettings = this.tuning,
+-    ) = ResultsRefinement.fromKeys(preset, from ?: 0, to ?: 0, sort.key, tuning)
++    ) = ResultsRefinement.fromKeys(preset, from ?: 0, to ?: 0, sortKeyFor(sort, tuning), tuning)
++
++    /** The first option of [sort]'s kind (Rating: the first blend), as the Sort menu lists it. */
++    private fun sortKeyFor(sort: ResultsSort, tuning: ResultsTuningSettings): String =
++        tuning.sortOptions.firstOrNull { it.kind == sort }?.id ?: sort.key
+ 
+     // region Year presets
+ 
+@@ -94,7 +98,7 @@ class ResultsRefinementTest {
+ 
+     @Test
+     fun `fromKeys resolves ids against the tuning lists and unknown ids read as Any and Original`() {
+-        val r = ResultsRefinement.fromKeys("1990s", 0, 0, "rating", tuning)
++        val r = ResultsRefinement.fromKeys("1990s", 0, 0, "best_overall", tuning)
+         assertEquals("1990s", r.yearPreset?.id)
+         assertEquals(ResultsSort.RATING, r.sortKind)
+         val unknown = ResultsRefinement.fromKeys("nope", 0, 0, "nope", tuning)
+@@ -106,7 +110,7 @@ class ResultsRefinementTest {
+ 
+     @Test
+     fun `fromKeys treats zero as no bound and ignores custom bounds on presets`() {
+-        val custom = ResultsRefinement.fromKeys("custom", 1990, 0, "rating", tuning)
++        val custom = ResultsRefinement.fromKeys("custom", 1990, 0, "best_overall", tuning)
+         assertEquals(1990, custom.customFrom)
+         assertNull(custom.customTo)
+         assertNull(custom.yearPreset)
+@@ -235,7 +239,8 @@ class ResultsRefinementTest {
+     fun `sort override is null for Original and uses the media type's release-date variant`() {
+         assertNull(refinement().tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
+         assertEquals("popularity.desc", refinement(sort = ResultsSort.POPULARITY).tmdbSortOverride(TmdbCollectionMediaType.TV))
+-        assertEquals("vote_average.desc", refinement(sort = ResultsSort.RATING).tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
++        assertEquals("vote_count.desc", refinement(sort = ResultsSort.RATING).tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
++        assertEquals("vote_average.desc", ResultsRefinement.fromKeys("any", 0, 0, "rating_tmdb", tuning).tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
+         assertEquals("vote_count.desc", refinement(sort = ResultsSort.VOTE_COUNT).tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
+         assertEquals(
+             "primary_release_date.desc",
+@@ -356,11 +361,11 @@ class ResultsRefinementTest {
+     }
+ 
+     @Test
+-    fun `a rating sort gets the tuned vote floor, 1000 for movies and 300 for TV by default`() {
++    fun `a rating sort without a folder floor gets the tuned one, 100 for movies and 50 for TV by default`() {
+         val rating = refinement(sort = ResultsSort.RATING)
+-        assertEquals(1000, discover(rating)?.voteCountGte)
+-        assertEquals(300, discover(rating, mediaType = TmdbCollectionMediaType.TV)?.voteCountGte)
+-        assertEquals(1000, discover(rating, TmdbCollectionFilters(voteCountGte = 50))?.voteCountGte, "a lower floor is raised")
++        assertEquals(100, discover(rating)?.voteCountGte)
++        assertEquals(50, discover(rating, mediaType = TmdbCollectionMediaType.TV)?.voteCountGte)
++        assertEquals(10, discover(rating, TmdbCollectionFilters(voteCountGte = 10))?.voteCountGte, "the folder's own lower floor is kept")
+     }
+ 
+     @Test
+@@ -376,7 +381,7 @@ class ResultsRefinementTest {
+     @Test
+     fun `the source's own rating sort under a year filter also gets the floor`() {
+         val filters = discover(refinement("1990s"), sourceSort = TmdbCollectionSort.VOTE_AVERAGE_DESC.value)
+-        assertEquals(1000, filters?.voteCountGte)
++        assertEquals(100, filters?.voteCountGte)
+     }
+ 
+     @Test
+@@ -430,7 +435,7 @@ class ResultsRefinementTest {
+         assertEquals("ja", merged?.withOriginalLanguage)
+         assertEquals("2000-01-01", merged?.releaseDateGte)
+         assertEquals("2009-12-31", merged?.releaseDateLte)
+-        assertEquals(1000, merged?.voteCountGte)
++        assertEquals(100, merged?.voteCountGte)
+     }
+ 
+     @Test
+diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt
+index dc7d148..db91bff 100644
+--- a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt
++++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt
+@@ -26,18 +26,16 @@ class ResultsRefinementTuningTest {
+     // region Defaults (today's values)
+ 
+     @Test
+-    fun `defaults are today's values with the raised vote floors`() {
+-        assertEquals("imdb", defaults.ratingSource)
+-        assertEquals(listOf("imdb", "tomatoes", "metacritic", "tmdb"), defaults.ratingSources.map { it.id })
+-        assertEquals(1000, defaults.movieRatingVoteFloor)
+-        assertEquals(300, defaults.tvRatingVoteFloor)
++    fun `defaults are today's values with the folder-first vote floors`() {
++        assertEquals(listOf("imdb", "metacritic", "letterboxd", "tomatoes", "trakt", "tmdb"), defaults.ratingSources.map { it.id })
++        assertEquals(100, defaults.movieRatingVoteFloor)
++        assertEquals(50, defaults.tvRatingVoteFloor)
+         assertEquals(4.0, defaults.ratingTimeoutSeconds)
+         assertEquals(
+             listOf("this_year", "last_5_years", "2020s", "2010s", "2000s", "1990s", "1980s", "older"),
+             defaults.yearPresets.map { it.id },
+         )
+-        assertEquals(listOf("original", "popularity", "rating", "vote_count", "release_date"), defaults.sortOptions.map { it.id })
+-        assertTrue(defaults.ranksByMdbList)
++        assertEquals(listOf("original", "popularity", "release_date", "vote_count"), defaults.sortOptions.take(4).map { it.id })
+     }
+ 
+     @Test
+@@ -67,7 +65,8 @@ class ResultsRefinementTuningTest {
+     fun `the default sort options send today's TMDB sorts`() {
+         fun option(id: String) = defaults.sortOptions.first { it.id == id }
+         assertNull(option("original").tmdbSort(TmdbCollectionMediaType.MOVIE))
+-        assertEquals("vote_average.desc", option("rating").tmdbSort(TmdbCollectionMediaType.TV))
++        assertEquals("vote_average.desc", option("rating_tmdb").tmdbSort(TmdbCollectionMediaType.TV))
++        assertEquals("vote_count.desc", option("critics_picks").tmdbSort(TmdbCollectionMediaType.MOVIE), "a blend re-ranks the best-known titles first")
+         assertEquals("primary_release_date.desc", option("release_date").tmdbSort(TmdbCollectionMediaType.MOVIE))
+         assertEquals("first_air_date.desc", option("release_date").tmdbSort(TmdbCollectionMediaType.TV))
+     }
+@@ -126,13 +125,13 @@ class ResultsRefinementTuningTest {
+         val r = ResultsRefinement.fromKeys("any", 0, 0, "title", tuning)
+         assertEquals("title.asc", r.tmdbSortOverride(TmdbCollectionMediaType.MOVIE))
+         assertEquals("name.asc", r.tmdbSortOverride(TmdbCollectionMediaType.TV))
+-        assertTrue(ResultsRefinement.fromKeys("any", 0, 0, "rating", tuning).isDefault, "an option no longer listed reads as Original")
++        assertTrue(ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", tuning).isDefault, "an option no longer listed reads as Original")
+     }
+ 
+     @Test
+     fun `the vote floors come from settings`() {
+         val tuning = defaults.copy(movieRatingVoteFloor = 5000, tvRatingVoteFloor = 50)
+-        val r = ResultsRefinement.fromKeys("any", 0, 0, "rating", tuning)
++        val r = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", tuning)
+         fun floor(mediaType: TmdbCollectionMediaType, own: Int? = null) = r.discoverFilters(
+             filters = TmdbCollectionFilters(voteCountGte = own),
+             mediaType = mediaType,
+@@ -142,20 +141,22 @@ class ResultsRefinementTuningTest {
+         )?.voteCountGte
+         assertEquals(5000, floor(TmdbCollectionMediaType.MOVIE))
+         assertEquals(50, floor(TmdbCollectionMediaType.TV))
+-        assertEquals(120, floor(TmdbCollectionMediaType.TV, own = 120), "max(folder floor, setting floor)")
++        assertEquals(120, floor(TmdbCollectionMediaType.TV, own = 120), "the folder's own floor wins")
++        assertEquals(10, floor(TmdbCollectionMediaType.MOVIE, own = 10), "even when it is lower than the setting (a small studio folder)")
+     }
+ 
+     @Test
+-    fun `the rating re-rank runs only for the Rating sort with a non-TMDB source`() {
+-        assertTrue(ResultsRefinement.fromKeys("any", 0, 0, "rating", defaults).reranksByRating)
++    fun `the rating re-rank runs only for a rating sort with a recipe`() {
++        assertTrue(ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", defaults).reranksByRating)
++        assertTrue(ResultsRefinement.fromKeys("any", 0, 0, "best_overall", defaults).reranksByRating)
+         assertFalse(ResultsRefinement.fromKeys("any", 0, 0, "popularity", defaults).reranksByRating)
+-        assertFalse(ResultsRefinement.fromKeys("any", 0, 0, "rating", defaults.copy(ratingSource = "tmdb")).reranksByRating)
++        assertFalse(ResultsRefinement.fromKeys("any", 0, 0, "rating_tmdb", defaults).reranksByRating)
+     }
+ 
+     @Test
+     fun `a tuning change makes a different refinement, so pages are refetched`() {
+-        val a = ResultsRefinement.fromKeys("any", 0, 0, "rating", defaults)
+-        val b = ResultsRefinement.fromKeys("any", 0, 0, "rating", defaults.copy(ratingSource = "tomatoes"))
++        val a = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", defaults)
++        val b = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", defaults.copy(ratingTimeoutSeconds = 9.0))
+         assertFalse(a == b)
+     }
+ 
+@@ -177,9 +178,8 @@ class ResultsRefinementTuningTest {
+                 put("top_shelf", buildJsonObject { put("max_items", 6) })
+             },
+         )
+-        assertEquals("tomatoes", decoded.ratingSource)
+-        assertEquals(2000, decoded.movieRatingVoteFloor)
+-        assertEquals(300, decoded.tvRatingVoteFloor)
++        assertEquals(2000, decoded.movieRatingVoteFloor, "a retired key (rating_source) never fails the payload")
++        assertEquals(50, decoded.tvRatingVoteFloor)
+         assertEquals(6, decoded.topShelf.maxItems)
+         assertEquals(defaults.topShelf.trendingCatalogs, decoded.topShelf.trendingCatalogs, "a nested object's missing keys keep their defaults")
+         assertEquals(defaults.yearPresets, decoded.yearPresets)
+@@ -213,7 +213,7 @@ class ResultsRefinementTuningTest {
+                 put("some_future_key", true)
+             },
+         )
+-        assertEquals(1000, decoded.movieRatingVoteFloor)
++        assertEquals(100, decoded.movieRatingVoteFloor)
+         assertEquals(150, decoded.tvRatingVoteFloor)
+         assertEquals(defaults.yearPresets, decoded.yearPresets)
+     }
+@@ -235,9 +235,8 @@ class ResultsRefinementTuningTest {
+                 )
+             },
+         )
+-        assertEquals(1000, decoded.movieRatingVoteFloor)
++        assertEquals(100, decoded.movieRatingVoteFloor)
+         assertEquals(4.0, decoded.ratingTimeoutSeconds)
+-        assertEquals("imdb", decoded.ratingSource)
+         assertEquals(listOf("a"), decoded.yearPresets.map { it.id }, "built-in ids and duplicates are dropped")
+     }
+ 
+@@ -331,7 +330,7 @@ class ResultsRefinementTuningTest {
+ 
+     @Test
+     fun `a merged payload decodes to the edited settings`() {
+-        val edited = defaults.copy(ratingSource = "metacritic", topShelf = defaults.topShelf.copy(maxItems = 4))
++        val edited = defaults.copy(ratingCaptionSeconds = 3.0, topShelf = defaults.topShelf.copy(maxItems = 4))
+         assertEquals(edited, ResultsTuningRepository.decode(ResultsTuningRepository.mergeOverrides(JsonObject(emptyMap()), edited)))
+     }
+ 

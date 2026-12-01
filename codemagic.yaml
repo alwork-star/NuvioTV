@@ -120,6 +120,10 @@ workflows:
           # swipe crosses them (168's bordered pills took clicks but not swipes).
           git -C NuvioMobile apply --check "$PWD/scaffolding/swipeable-pills.patch"
           git -C NuvioMobile apply "$PWD/scaffolding/swipeable-pills.patch"
+          # Named rating sorts in the Sort pill (2026-12-01): four MDBList blends + one per source,
+          # poster score badges and the "why this order" caption; folder vote floors first.
+          git -C NuvioMobile apply --check "$PWD/scaffolding/rating-sorts.patch"
+          git -C NuvioMobile apply "$PWD/scaffolding/rating-sorts.patch"
           command -v cmake >/dev/null || brew install cmake
           java -version 2>&1 | head -1
           # quickjs-kt expects Xcode output in <cfg>-<sdk>/ (e.g. Debug-appletvos/). The CMake on these Macs

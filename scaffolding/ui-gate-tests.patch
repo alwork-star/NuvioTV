@@ -1,6 +1,6 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..4740dde
+index 0000000..4c40091
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 @@ -0,0 +1,426 @@
@@ -343,7 +343,7 @@ index 0000000..4740dde
 +        shot("\(tag)-left-walk-end")
 +        guard back.last == "results.year" else { return }
 +
-+        // 6. The device state of 2026-11-28 (build 168): Year "This year" and Sort "Rating" picked
++        // 6. The device state of 2026-11-28 (build 168): Year "This year" and Sort "Rating" picked (since 2026-12-01 the menu names its rating sorts; the walk picks "Critics' Picks")
 +        // from their menus, so Reset shows. The device's stuck Right was in this state; the
 +        // default-state walk above passed on the simulator without any fix.
 +        guard pick(app, tag: tag, pill: "results.year", option: "This year") else { return }
@@ -354,7 +354,7 @@ index 0000000..4740dde
 +        shot("\(tag)-right-after-year-pick")
 +        XCTAssertEqual(afterYearPick, "results.sort", "[\(tag)] Right from Year (after picking This year) did not land on Sort")
 +        guard afterYearPick == "results.sort" else { return }
-+        guard pick(app, tag: tag, pill: "results.sort", option: "Rating") else { return }
++        guard pick(app, tag: tag, pill: "results.sort", option: "Critics' Picks") else { return }
 +
 +        var refined = [focusName(app)]
 +        for _ in 0..<4 {
