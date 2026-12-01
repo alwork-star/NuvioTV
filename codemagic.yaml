@@ -330,10 +330,14 @@ workflows:
           for p in "$APP/Info.plist" "$EXT/Info.plist"; do $PB -c "Set :CFBundleVersion $NEXT_BUILD_NUMBER" "$p"; done
           $PB -c "Add :ITSAppUsesNonExemptEncryption bool false" "$APP/Info.plist" 2>/dev/null || $PB -c "Set :ITSAppUsesNonExemptEncryption false" "$APP/Info.plist"
           # The profiles fetch-signing-files saved, matched by bundle id; entitlements come from them.
+          # Xcode 16+ keeps them in UserData; older layouts in MobileDevice. Matched on "<prefix>.<bundle id>".
           profile_for() {
-            for f in "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision; do
+            for f in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.mobileprovision \
+                     "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision; do
+              [ -f "$f" ] || continue
               security cms -D -i "$f" > /tmp/pp.plist 2>/dev/null || continue
-              [ "$($PB -c 'Print :Entitlements:application-identifier' /tmp/pp.plist 2>/dev/null)" = "$APPLE_TEAM_ID.$1" ] && { echo "$f"; return; }
+              AI=$($PB -c 'Print :Entitlements:application-identifier' /tmp/pp.plist 2>/dev/null)
+              [ "${AI#*.}" = "$1" ] && { echo "$f"; return; }
             done
           }
           APP_PP=$(profile_for "$IOS_BUNDLE_ID"); EXT_PP=$(profile_for "$IOS_BUNDLE_ID.$WIDGET_SUFFIX")
