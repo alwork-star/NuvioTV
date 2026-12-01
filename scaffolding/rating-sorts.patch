@@ -45,10 +45,27 @@ index 13493c9..5b56c3b 100644
                                  .cardFocusButtonStyle()
                                  .posterButtonShape()
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-index 30b21e2..e27e0bb 100644
+index 30b21e2..66c1b46 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
 +++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-@@ -1498,6 +1498,18 @@ struct FolderDetailView: View {
+@@ -1401,8 +1401,15 @@ private struct CollectionHeaderBandReclaim: ViewModifier {
+     let active: Bool
+     func body(content: Content) -> some View {
+         let treatment = FolderHeaderGeometry.bandReclaim(active: active)
++        var topPad = treatment.topPad
++        #if DEBUG
++        // Device 11/30 diagnosis: how far Compact may pull up before the control row lands in the
++        // hidden tab bar's band (where Left/Right between the tabs and the pills is lost).
++        let probe = UserDefaults.standard.double(forKey: "debug.compactReclaimTopPad")
++        if active, probe > 0 { topPad = probe }
++        #endif
+         return content
+-            .padding(.top, treatment.topPad)
++            .padding(.top, topPad)
+             .ignoresSafeArea(.container, edges: treatment.edges)
+     }
+ }
+@@ -1498,6 +1505,18 @@ struct FolderDetailView: View {
      /// GitHub #28: Settings › Home Screen › Collection Header, read live (Grid page only).
      @AppStorage(CollectionHeaderStyle.defaultsKey) private var collectionHeaderStyle = CollectionHeaderStyle.defaultValue
      private var headerMode: FolderHeaderGeometry.Mode { collectionHeaderStyle == .compact ? .compact : .standard }
@@ -67,7 +84,7 @@ index 30b21e2..e27e0bb 100644
      /// P2 §2.6: the Rows page's Edit band gate, written by `FolderRowsPage` only when it changes
      /// (true while the strip's focused row is its top focusable row, or before any row had focus).
      @State private var rowsAtTop = true
-@@ -1756,7 +1768,7 @@ struct FolderDetailView: View {
+@@ -1756,7 +1775,7 @@ struct FolderDetailView: View {
                  #endif
              }
              // GitHub #28 Compact: draw from the TV-safe line, not the tab shell's inset.
@@ -76,7 +93,7 @@ index 30b21e2..e27e0bb 100644
  
              // C: the bottom edge fades into the background instead of cutting cards off at the
              // bezel. Outside the scroll view, never hit-tested.
-@@ -2062,7 +2074,8 @@ struct FolderDetailView: View {
+@@ -2062,7 +2081,8 @@ struct FolderDetailView: View {
                  LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
                      ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                          NavigationLink(value: TitleRoute(preview: item)) {
@@ -86,19 +103,6 @@ index 30b21e2..e27e0bb 100644
                          }
                          .cardFocusButtonStyle()
                          .posterButtonShape()
-@@ -2365,6 +2378,12 @@ struct FolderDetailView: View {
-                 .focusSection()
-         }
-         .padding(.horizontal, Theme.Spacing.screen)
-+        // Device 11/30 (build 169, A24 folder, Compact): the whole row is ONE focus section, so a
-+        // sideways move from the last tab searches the row (the pills) before anything else. In
-+        // Compact the page reclaims the tab shell's top inset and the row sits inside the hidden tab
-+        // bar's band, where Right from the last tab found nothing (sim run 6b0efa6e isolated it: no
-+        // reclaim or this section both cross). The chips and the pills keep their own sections inside it.
-+        .focusSection()
-     }
- 
-     /// The Grid page's controls. Stage keeps the Stage Edit controls (`FolderEditControls`: the
 diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
 index 1aa2b2d..53d4dd1 100644
 --- a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
