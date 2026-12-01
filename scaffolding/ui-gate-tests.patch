@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..aec2dc8
+index 0000000..a8df917
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,452 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -345,6 +345,20 @@ index 0000000..aec2dc8
 +        shot("\(tag)-left-walk-end")
 +        guard back.last == "results.year" else { return }
 +
++        // 5b. The crossing the device lost (11/30, Compact): Left from Year onto the last tab, then
++        // Right from that tab back onto Year. Whichever control Up landed on, both directions are proved.
++        remote.press(.left)
++        pause(1.2)
++        let onTab = focusName(app)
++        remote.press(.right)
++        pause(1.2)
++        let backOnYear = focusName(app)
++        note("[\(tag)] crossing: Year < \(onTab) > \(backOnYear)")
++        shot("\(tag)-crossing")
++        XCTAssertTrue(onTab.hasPrefix("label:"), "[\(tag)] Left from Year did not reach a tab: \(onTab)")
++        XCTAssertEqual(backOnYear, "results.year", "[\(tag)] Right from the last tab did not reach Year")
++        guard backOnYear == "results.year" else { return }
++
 +        // 6. The device state of 2026-11-28 (build 168): Year "This year" and Sort "Rating" picked (since 2026-12-01 the menu names its rating sorts; the walk picks "Critics' Picks")
 +        // from their menus, so Reset shows. The device's stuck Right was in this state; the
 +        // default-state walk above passed on the simulator without any fix.
@@ -436,11 +450,6 @@ index 0000000..aec2dc8
 +    /// on. If the reclaim is what strands Left/Right, the first passes and the second fails.
 +    func testStageCompactNoReclaimGridControlRowWalk() {
 +        walkControlRow(stage: true, header: "compact", variant: "-noreclaim", extraArgs: ["-debug.compactNoBandReclaim", "YES"])
-+    }
-+
-+    /// Candidate fix: Compact as shipped, with the control row as one focus section.
-+    func testStageCompactRowSectionGridControlRowWalk() {
-+        walkControlRow(stage: true, header: "compact", variant: "-rowsection", extraArgs: ["-debug.controlsRowFocusSection", "YES"])
 +    }
 +
 +    func testStageStandardForcedReclaimGridControlRowWalk() {
