@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..4c40091
+index 0000000..aec2dc8
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,443 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -127,7 +127,7 @@ index 0000000..4c40091
 +    /// Fresh simulator: Welcome → Continue as Guest → the picker's default (first) profile → Home,
 +    /// with the seed, then Down to the seeded folder tile and Select. Nil (after failing) when any
 +    /// step never shows.
-+    private func openFolder(stage: Bool, header: String, tag: String) -> XCUIApplication? {
++    private func openFolder(stage: Bool, header: String, tag: String, extraArgs: [String] = []) -> XCUIApplication? {
 +        let probeId = stage ? "debug_stage" : "debug_hero"
 +        var args = stage
 +            ? ["-home_layout", "stage", "-folder_layout_default", "grid", "-sidebar_style", "tabs",
@@ -136,6 +136,7 @@ index 0000000..4c40091
 +        args += ["-inline_trailers_enabled", "NO", "-debug.posterSizeOverride", "medium", "-debug.posterHideTitles", "NO",
 +                 "-collection_header_style", header,
 +                 "-debug.collectionsSeedJsonB64", Data(Self.seed.utf8).base64EncodedString()]
++        args += extraArgs
 +        let app = XCUIApplication()
 +        app.launchArguments = args
 +        app.launch()
@@ -235,9 +236,10 @@ index 0000000..4c40091
 +    /// "compact": device 2026-11-30, build 169, A24 in Stage + compact: a lit pill took no Left/Right
 +    /// at all, click or swipe, while the gate had only run the standard header at rest).
 +    /// `scrollRows` > 0 scrolls the grid down that many rows first, so the header is risen/pinned.
-+    private func walkControlRow(stage: Bool, header: String = "standard", scrollRows: Int = 0) {
-+        let tag = (stage ? "stage" : "classic") + "-" + header + (scrollRows > 0 ? "-scrolled\(scrollRows)" : "")
-+        guard let app = openFolder(stage: stage, header: header, tag: tag) else { return }
++    private func walkControlRow(stage: Bool, header: String = "standard", scrollRows: Int = 0,
++                                variant: String = "", extraArgs: [String] = []) {
++        let tag = (stage ? "stage" : "classic") + "-" + header + (scrollRows > 0 ? "-scrolled\(scrollRows)" : "") + variant
++        guard let app = openFolder(stage: stage, header: header, tag: tag, extraArgs: extraArgs) else { return }
 +
 +        // 1. Results load.
 +        let first = app.descendants(matching: .any)["folder_grid_first_tile"]
@@ -429,4 +431,19 @@ index 0000000..4c40091
 +    func testStageStandardScrolledGridControlRowWalk() { walkControlRow(stage: true, scrollRows: 2) }
 +
 +    func testStageCompactScrolledGridControlRowWalk() { walkControlRow(stage: true, header: "compact", scrollRows: 2) }
++
++    /// Diagnosis (device 11/30): Compact without its top-inset reclaim, and Standard with it forced
++    /// on. If the reclaim is what strands Left/Right, the first passes and the second fails.
++    func testStageCompactNoReclaimGridControlRowWalk() {
++        walkControlRow(stage: true, header: "compact", variant: "-noreclaim", extraArgs: ["-debug.compactNoBandReclaim", "YES"])
++    }
++
++    /// Candidate fix: Compact as shipped, with the control row as one focus section.
++    func testStageCompactRowSectionGridControlRowWalk() {
++        walkControlRow(stage: true, header: "compact", variant: "-rowsection", extraArgs: ["-debug.controlsRowFocusSection", "YES"])
++    }
++
++    func testStageStandardForcedReclaimGridControlRowWalk() {
++        walkControlRow(stage: true, variant: "-forcedreclaim", extraArgs: ["-debug.forceBandReclaim", "YES"])
++    }
 +}

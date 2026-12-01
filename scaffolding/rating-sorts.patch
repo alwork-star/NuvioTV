@@ -45,10 +45,53 @@ index 13493c9..5b56c3b 100644
                                  .cardFocusButtonStyle()
                                  .posterButtonShape()
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-index 30b21e2..6df86d3 100644
+index 30b21e2..6e7d9c0 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
 +++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-@@ -2062,7 +2062,8 @@ struct FolderDetailView: View {
+@@ -1397,6 +1397,14 @@ nonisolated enum FolderHeaderGeometry {
+ /// Always applied, so the view keeps ONE structural identity when the style flips while a folder is
+ /// open (a branch here would replace the `ScrollView` and its focused children, losing scroll
+ /// position and focus). Standard passes a 0 pt pad and an empty edge set: no layout change.
++/// `.focusSection()` when [active]; a modifier (not a branch) so the row keeps one identity.
++private struct ControlsRowFocusSection: ViewModifier {
++    let active: Bool
++    func body(content: Content) -> some View {
++        if active { content.focusSection() } else { content }
++    }
++}
++
+ private struct CollectionHeaderBandReclaim: ViewModifier {
+     let active: Bool
+     func body(content: Content) -> some View {
+@@ -1498,6 +1506,18 @@ struct FolderDetailView: View {
+     /// GitHub #28: Settings › Home Screen › Collection Header, read live (Grid page only).
+     @AppStorage(CollectionHeaderStyle.defaultsKey) private var collectionHeaderStyle = CollectionHeaderStyle.defaultValue
+     private var headerMode: FolderHeaderGeometry.Mode { collectionHeaderStyle == .compact ? .compact : .standard }
++
++    /// Compact pulls the page up past the tab shell's top inset (`CollectionHeaderBandReclaim`).
++    /// DEBUG only (device 11/30 diagnosis: Left/Right stuck on the compact control row): the UI gate
++    /// can turn the reclaim off in Compact, or force it on in Standard, to isolate it.
++    private static func bandReclaimActive(compact: Bool) -> Bool {
++        #if DEBUG
++        let defaults = UserDefaults.standard
++        if compact, defaults.bool(forKey: "debug.compactNoBandReclaim") { return false }
++        if !compact, defaults.bool(forKey: "debug.forceBandReclaim") { return true }
++        #endif
++        return compact
++    }
+     /// P2 §2.6: the Rows page's Edit band gate, written by `FolderRowsPage` only when it changes
+     /// (true while the strip's focused row is its top focusable row, or before any row had focus).
+     @State private var rowsAtTop = true
+@@ -1756,7 +1776,7 @@ struct FolderDetailView: View {
+                 #endif
+             }
+             // GitHub #28 Compact: draw from the TV-safe line, not the tab shell's inset.
+-            .modifier(CollectionHeaderBandReclaim(active: headerMode == .compact))
++            .modifier(CollectionHeaderBandReclaim(active: Self.bandReclaimActive(compact: headerMode == .compact)))
+ 
+             // C: the bottom edge fades into the background instead of cutting cards off at the
+             // bezel. Outside the scroll view, never hit-tested.
+@@ -2062,7 +2082,8 @@ struct FolderDetailView: View {
                  LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
                      ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                          NavigationLink(value: TitleRoute(preview: item)) {
@@ -58,6 +101,24 @@ index 30b21e2..6df86d3 100644
                          }
                          .cardFocusButtonStyle()
                          .posterButtonShape()
+@@ -2365,6 +2386,17 @@ struct FolderDetailView: View {
+                 .focusSection()
+         }
+         .padding(.horizontal, Theme.Spacing.screen)
++        .modifier(ControlsRowFocusSection(active: Self.controlsRowIsOneSection))
++    }
++
++    /// DEBUG only (device 11/30 diagnosis): the whole control row as one focus section, so a
++    /// sideways move from the last tab searches the row before anything outside it.
++    private static var controlsRowIsOneSection: Bool {
++        #if DEBUG
++        return UserDefaults.standard.bool(forKey: "debug.controlsRowFocusSection")
++        #else
++        return false
++        #endif
+     }
+ 
+     /// The Grid page's controls. Stage keeps the Stage Edit controls (`FolderEditControls`: the
 diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
 index 1aa2b2d..53d4dd1 100644
 --- a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
