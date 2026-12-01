@@ -30,6 +30,357 @@ index 24e91e8..4e4575d 100644
                  // FEAT-14 (final): the ring is drawn on the artwork, inside its own clip bounds —
                  // same inside-strokeBorder treatment as the trailer surface's ring in
                  // `InlineTrailerCard`. See the file-level comment above for why this replaced the
+diff --git a/iosApp/NuvioTV/Diagnostics/CrashReporter.swift b/iosApp/NuvioTV/Diagnostics/CrashReporter.swift
+new file mode 100644
+index 0000000..73fa6e3
+--- /dev/null
++++ b/iosApp/NuvioTV/Diagnostics/CrashReporter.swift
+@@ -0,0 +1,330 @@
++import Darwin
++import Foundation
++import MachO
++import UIKit
++
++// Crash reporting (owner 2026-12-01: "Can you tell when the Apple TV crashes?").
++//
++// A session that ends while the app is in the foreground ended abnormally: a crash, a memory kill
++// or a watchdog kill (tvOS never tells an app it is being killed in the background, so a session
++// that ended backgrounded is a normal end). The app keeps a small session record and two rings of
++// breadcrumbs (what was on screen, what played; the last remote presses) on disk, plus whatever a
++// fatal signal or an uncaught exception managed to write. On the next launch that becomes one
++// report, posted to the private Orion link in Info.plist `NuvioCrashReportURL` (set at build time
++// by Codemagic; absent = reporting off, as on the simulator). Stream URLs are never recorded, only
++// their host: debrid links carry account tokens.
++
++/// The pure decisions, tested in `CrashReporterTests`.
++nonisolated enum CrashSessionRules {
++    static let phaseActive = "active"
++    static let phaseBackground = "background"
++    static let phaseTerminated = "terminated"
++
++    /// The previous session ended abnormally when its last recorded phase was the foreground.
++    static func endedAbnormally(lastPhase: String?) -> Bool { lastPhase == phaseActive }
++
++    /// Appends to a ring that keeps the newest `limit` entries.
++    static func appended<T>(_ ring: [T], _ item: T, limit: Int) -> [T] {
++        guard limit > 0 else { return [] }
++        var out = ring
++        out.append(item)
++        if out.count > limit { out.removeFirst(out.count - limit) }
++        return out
++    }
++
++    /// A stream URL reduced to what is safe to keep: its host (debrid links carry tokens).
++    static func safeHost(_ url: URL?) -> String { url?.host ?? "-" }
++
++    /// Any full URL inside free text (an exception reason, a stack line) cut to its host.
++    static func scrubbed(_ text: String) -> String {
++        guard let re = try? NSRegularExpression(pattern: #"https?://[^\s"'<>]+"#) else { return text }
++        let ns = text as NSString
++        var out = text
++        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
++            let found = ns.substring(with: m.range)
++            let host = URL(string: found)?.host ?? "link"
++            out = (out as NSString).replacingCharacters(in: m.range, with: "<\(host)>")
++        }
++        return out
++    }
++
++    /// The pending reports to delete so at most `limit` stay (oldest first by name).
++    static func overflow(_ names: [String], limit: Int) -> [String] {
++        let sorted = names.sorted()
++        return sorted.count > limit ? Array(sorted.prefix(sorted.count - limit)) : []
++    }
++
++    /// The fatal record's first line ("signal 11" / "exception NSRangeException: …") and the rest.
++    static func parseFatal(_ text: String) -> (signal: Int?, exception: String?, stack: [String]) {
++        var lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
++        guard let head = lines.first else { return (nil, nil, []) }
++        lines.removeFirst()
++        if head.hasPrefix("signal ") { return (Int(head.dropFirst("signal ".count)), nil, lines) }
++        if head.hasPrefix("exception ") { return (nil, String(head.dropFirst("exception ".count)), lines) }
++        return (nil, nil, [head] + lines)
++    }
++}
++
++nonisolated struct CrashBreadcrumb: Codable, Equatable, Sendable {
++    let at: Date
++    let what: String
++}
++
++nonisolated struct CrashSessionRecord: Codable, Equatable, Sendable {
++    var startedAt: Date
++    var updatedAt: Date
++    var phase: String
++    var version: String
++    var build: String
++    /// The main image's load address this session (stacks are ASLR-slid; with the build's dSYM this
++    /// symbolicates them).
++    var imageBase: String?
++}
++
++nonisolated struct CrashReport: Codable, Sendable {
++    let startedAt: Date
++    let endedAt: Date
++    let version: String
++    let build: String
++    let os: String
++    let model: String
++    let imageBase: String?
++    let signal: Int?
++    let exception: String?
++    let stack: [String]
++    let events: [CrashBreadcrumb]
++    let inputs: [CrashBreadcrumb]
++}
++
++/// File descriptor the fatal-signal handler writes to (async-signal-safe: no Swift runtime there).
++nonisolated(unsafe) private var crashFatalFD: Int32 = -1
++/// The handler's backtrace buffer, allocated at install time (no allocation inside the handler).
++nonisolated(unsafe) private var crashFrames: UnsafeMutablePointer<UnsafeMutableRawPointer?>? = nil
++
++nonisolated final class CrashReporter: @unchecked Sendable {
++    static let shared = CrashReporter()
++
++    private let queue = DispatchQueue(label: "nuviotv.crash-reporter")
++    private let dir: URL
++    private var session: CrashSessionRecord?
++    private var events: [CrashBreadcrumb] = []
++    private var inputs: [CrashBreadcrumb] = []
++    private var recognizerInstalled = false
++    private let eventLimit: Int
++    private let inputLimit: Int
++    private let pendingLimit: Int
++    private let reportURL: URL?
++
++    private init() {
++        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
++            ?? URL(fileURLWithPath: NSTemporaryDirectory())
++        dir = caches.appendingPathComponent("NuvioCrash", isDirectory: true)
++        let info = Bundle.main.infoDictionary ?? [:]
++        // Tunables with Info.plist overrides (`NuvioCrashEventLimit`, `NuvioCrashInputLimit`).
++        eventLimit = (info["NuvioCrashEventLimit"] as? Int) ?? 50
++        inputLimit = (info["NuvioCrashInputLimit"] as? Int) ?? 30
++        pendingLimit = (info["NuvioCrashPendingLimit"] as? Int) ?? 10
++        reportURL = (info["NuvioCrashReportURL"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
++    }
++
++    private var sessionFile: URL { dir.appendingPathComponent("session.json") }
++    private var eventsFile: URL { dir.appendingPathComponent("events.json") }
++    private var inputsFile: URL { dir.appendingPathComponent("inputs.json") }
++    private var fatalFile: URL { dir.appendingPathComponent("fatal.txt") }
++    private var pendingDir: URL { dir.appendingPathComponent("pending", isDirectory: true) }
++
++    /// Called once from `NuvioTVApp.init`. Turns the previous session's leftovers into a report
++    /// (when it ended abnormally), starts this session, installs the fatal handlers and posts any
++    /// pending reports.
++    @MainActor
++    func start() {
++        // Off without a report link (simulator and dev builds) and under XCTest, where every
++        // terminate() would look like a foreground end.
++        guard reportURL != nil, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
++        let os = UIDevice.current.systemVersion
++        let base = _dyld_get_image_header(0).map { String(format: "0x%lx", UInt(bitPattern: $0)) }
++        queue.sync {
++            try? FileManager.default.createDirectory(at: pendingDir, withIntermediateDirectories: true)
++            collectPreviousSession(os: os)
++            let info = Bundle.main.infoDictionary ?? [:]
++            let now = Date()
++            session = CrashSessionRecord(startedAt: now, updatedAt: now, phase: CrashSessionRules.phaseActive,
++                                         version: info["CFBundleShortVersionString"] as? String ?? "?",
++                                         build: info["CFBundleVersion"] as? String ?? "?",
++                                         imageBase: base)
++            events = []
++            inputs = []
++            saveSession()
++            saveRing(events, to: eventsFile)
++            saveRing(inputs, to: inputsFile)
++            installFatalHandlers()
++        }
++        let center = NotificationCenter.default
++        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
++            self?.setPhase(CrashSessionRules.phaseBackground)
++            self?.note("App to background")
++        }
++        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
++            self?.setPhase(CrashSessionRules.phaseActive)
++            self?.note("App active")
++            MainActor.assumeIsolated { self?.installInputRecognizerIfNeeded() }
++        }
++        center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
++            self?.setPhase(CrashSessionRules.phaseTerminated)
++        }
++        uploadPending()
++    }
++
++    /// A breadcrumb: a screen, a title, a playback. Cheap; safe from any thread.
++    static func note(_ what: String) { shared.note(what) }
++
++    func note(_ what: String) {
++        guard reportURL != nil else { return }
++        if !recognizerInstalled { DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.installInputRecognizerIfNeeded() } } }
++        queue.async { [self] in
++            guard session != nil else { return }
++            events = CrashSessionRules.appended(events, CrashBreadcrumb(at: Date(), what: what), limit: eventLimit)
++            saveRing(events, to: eventsFile)
++            session?.updatedAt = Date()
++            saveSession()
++        }
++    }
++
++    private func noteInput(_ kind: ViewerInputKind) {
++        queue.async { [self] in
++            guard session != nil else { return }
++            inputs = CrashSessionRules.appended(inputs, CrashBreadcrumb(at: Date(), what: kind.rawValue), limit: inputLimit)
++            saveRing(inputs, to: inputsFile)
++        }
++    }
++
++    private func setPhase(_ phase: String) {
++        queue.sync {
++            session?.phase = phase
++            session?.updatedAt = Date()
++            saveSession()
++        }
++    }
++
++    // MARK: Previous session → report
++
++    private func collectPreviousSession(os: String) {
++        let decoder = JSONDecoder()
++        guard let data = try? Data(contentsOf: sessionFile),
++              let prior = try? decoder.decode(CrashSessionRecord.self, from: data) else { return }
++        let fatalText = (try? String(contentsOf: fatalFile, encoding: .utf8)) ?? ""
++        try? FileManager.default.removeItem(at: fatalFile)
++        guard CrashSessionRules.endedAbnormally(lastPhase: prior.phase) || !fatalText.isEmpty else { return }
++        let fatal = CrashSessionRules.parseFatal(fatalText)
++        let priorEvents = (try? decoder.decode([CrashBreadcrumb].self, from: Data(contentsOf: eventsFile))) ?? []
++        let priorInputs = (try? decoder.decode([CrashBreadcrumb].self, from: Data(contentsOf: inputsFile))) ?? []
++        var sys = utsname()
++        uname(&sys)
++        let model = withUnsafeBytes(of: &sys.machine) { raw in
++            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
++        }
++        let report = CrashReport(startedAt: prior.startedAt, endedAt: prior.updatedAt, version: prior.version,
++                                 build: prior.build, os: os, model: model, imageBase: prior.imageBase,
++                                 signal: fatal.signal, exception: fatal.exception.map(CrashSessionRules.scrubbed),
++                                 stack: fatal.stack.map(CrashSessionRules.scrubbed),
++                                 events: priorEvents, inputs: priorInputs)
++        let encoder = JSONEncoder()
++        encoder.dateEncodingStrategy = .iso8601
++        if let out = try? encoder.encode(report) {
++            try? out.write(to: pendingDir.appendingPathComponent("report-\(Int(Date().timeIntervalSince1970)).json"))
++        }
++        let names = ((try? FileManager.default.contentsOfDirectory(atPath: pendingDir.path)) ?? []).filter { $0.hasSuffix(".json") }
++        for name in CrashSessionRules.overflow(names, limit: pendingLimit) {
++            try? FileManager.default.removeItem(at: pendingDir.appendingPathComponent(name))
++        }
++    }
++
++    private func uploadPending() {
++        guard let url = reportURL else { return }
++        let files = (try? FileManager.default.contentsOfDirectory(at: pendingDir, includingPropertiesForKeys: nil)) ?? []
++        for file in files where file.pathExtension == "json" {
++            guard let body = try? Data(contentsOf: file) else { continue }
++            var request = URLRequest(url: url, timeoutInterval: 20)
++            request.httpMethod = "POST"
++            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
++            request.httpBody = body
++            URLSession.shared.dataTask(with: request) { _, response, _ in
++                // Kept until Orion answers, so a report made offline is posted on a later launch; a
++                // 4xx (a refused or malformed report) is dropped instead of retried forever.
++                if let http = response as? HTTPURLResponse, (200..<500).contains(http.statusCode) {
++                    try? FileManager.default.removeItem(at: file)
++                }
++            }.resume()
++        }
++    }
++
++    // MARK: Persistence
++
++    private func saveSession() {
++        guard let session, let data = try? JSONEncoder().encode(session) else { return }
++        persist(data, to: sessionFile)
++    }
++
++    private func saveRing(_ ring: [CrashBreadcrumb], to file: URL) {
++        guard let data = try? JSONEncoder().encode(ring) else { return }
++        persist(data, to: file)
++    }
++
++    /// tvOS may purge Caches while the app runs: re-create the folder (and the fatal record) once.
++    private func persist(_ data: Data, to file: URL) {
++        if (try? data.write(to: file, options: .atomic)) != nil { return }
++        try? FileManager.default.createDirectory(at: pendingDir, withIntermediateDirectories: true)
++        if crashFatalFD >= 0 { close(crashFatalFD) }
++        crashFatalFD = open(fatalFile.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
++        try? data.write(to: file, options: .atomic)
++    }
++
++    // MARK: Fatal handlers
++
++    private func installFatalHandlers() {
++        crashFatalFD = open(fatalFile.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
++        crashFrames = .allocate(capacity: 64)
++        if let frames = crashFrames { _ = backtrace(frames, 64) }   // warm up (first call may load)
++        NSSetUncaughtExceptionHandler { exception in
++            let head = "exception \(exception.name.rawValue): \(exception.reason ?? "")\n"
++            let text = head + exception.callStackSymbols.joined(separator: "\n") + "\n"
++            if crashFatalFD >= 0 { _ = text.withCString { write(crashFatalFD, $0, strlen($0)) } }
++        }
++        for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE] {
++            signal(sig) { number in
++                // Async-signal-safe only (no allocation, no Swift runtime): the signal number and the
++                // raw backtrace, then the default action ends the process (the system log is kept too).
++                if crashFatalFD >= 0 {
++                    let head: StaticString = "signal "
++                    _ = write(crashFatalFD, head.utf8Start, head.utf8CodeUnitCount)
++                    var tens = UInt8(48 + (Int(number) / 10) % 10), ones = UInt8(48 + Int(number) % 10), nl: UInt8 = 10
++                    if number >= 10 { _ = write(crashFatalFD, &tens, 1) }
++                    _ = write(crashFatalFD, &ones, 1)
++                    _ = write(crashFatalFD, &nl, 1)
++                    if let frames = crashFrames {
++                        let count = backtrace(frames, 64)
++                        backtrace_symbols_fd(frames, count, crashFatalFD)
++                    }
++                }
++                // Back to the default action and return: the faulting instruction runs again and the
++                // process dies with its real context (abort() re-raises SIGABRT by itself), so the
++                // system's own crash log still shows the true fault.
++                signal(number, SIG_DFL)
++            }
++        }
++    }
++
++    // MARK: Remote presses
++
++    @MainActor
++    private func installInputRecognizerIfNeeded() {
++        guard !recognizerInstalled else { return }
++        let window = UIApplication.shared.connectedScenes
++            .compactMap { $0 as? UIWindowScene }
++            .flatMap(\.windows)
++            .first { $0.isKeyWindow }
++        guard let window else { return }
++        window.addGestureRecognizer(ViewerInputRecognizer { [weak self] kind in self?.noteInput(kind) })
++        recognizerInstalled = true
++    }
++}
+diff --git a/iosApp/NuvioTV/NuvioTVApp.swift b/iosApp/NuvioTV/NuvioTVApp.swift
+index 5c6a871..18c43bc 100644
+--- a/iosApp/NuvioTV/NuvioTVApp.swift
++++ b/iosApp/NuvioTV/NuvioTVApp.swift
+@@ -73,6 +73,10 @@ struct NuvioTVApp: App {
+         // never runs). Runs once, before any repository is accessed.
+         TvOsProviderInstallerKt.installTvOsSharedProviders()
+ 
++        // Owner 12/01: crash reporting. Turns an abnormally ended last session into a report for
++        // Orion (Info.plist NuvioCrashReportURL; absent = off) and starts this session's breadcrumbs.
++        CrashReporter.shared.start()
++
+         // ui-legs (2026-10-22): `-debug.tmdbEnabledOverride YES|NO` (DEBUG only) sets TMDB
+         // enrichment for this launch, in memory, never written or synced. Before any repository load.
+         TmdbDebugOverride.apply()
 diff --git a/iosApp/NuvioTV/Screens/CatalogGridView.swift b/iosApp/NuvioTV/Screens/CatalogGridView.swift
 index 13493c9..5b56c3b 100644
 --- a/iosApp/NuvioTV/Screens/CatalogGridView.swift
@@ -45,7 +396,7 @@ index 13493c9..5b56c3b 100644
                                  .cardFocusButtonStyle()
                                  .posterButtonShape()
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-index 30b21e2..f231778 100644
+index 30b21e2..8f17fc1 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
 +++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
 @@ -1379,8 +1379,11 @@ nonisolated enum FolderHeaderGeometry {
@@ -98,7 +449,15 @@ index 30b21e2..f231778 100644
      /// P2 §2.6: the Rows page's Edit band gate, written by `FolderRowsPage` only when it changes
      /// (true while the strip's focused row is its top focusable row, or before any row had focus).
      @State private var rowsAtTop = true
-@@ -1756,7 +1778,7 @@ struct FolderDetailView: View {
+@@ -1640,6 +1662,7 @@ struct FolderDetailView: View {
+         // `popImmersive`'s guard keeps an unmatched pop from going negative. Back from Detail
+         // re-pushes here, so the bar stays hidden over the grid.
+         .onAppear {
++            CrashReporter.note("Folder: \(model.folderTitle)")
+             tabBarVisibility.pushImmersive()
+             model.start()
+             // Opened with retained items (UX-14's pop-back, a re-entry): the seed's moment has
+@@ -1756,7 +1779,7 @@ struct FolderDetailView: View {
                  #endif
              }
              // GitHub #28 Compact: draw from the TV-safe line, not the tab shell's inset.
@@ -107,7 +466,7 @@ index 30b21e2..f231778 100644
  
              // C: the bottom edge fades into the background instead of cutting cards off at the
              // bezel. Outside the scroll view, never hit-tested.
-@@ -2062,7 +2084,8 @@ struct FolderDetailView: View {
+@@ -2062,7 +2085,8 @@ struct FolderDetailView: View {
                  LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
                      ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                          NavigationLink(value: TitleRoute(preview: item)) {
@@ -117,7 +476,7 @@ index 30b21e2..f231778 100644
                          }
                          .cardFocusButtonStyle()
                          .posterButtonShape()
-@@ -2351,7 +2374,19 @@ struct FolderDetailView: View {
+@@ -2351,7 +2375,19 @@ struct FolderDetailView: View {
              if hasChips {
                  if bindsFocus {
                      // F (FEAT-54): the chips fade at the row's edges like every other row.
@@ -137,6 +496,34 @@ index 30b21e2..f231778 100644
                  } else {
                      chipsRow(bindsFocus: false)
                  }
+diff --git a/iosApp/NuvioTV/Screens/DetailView.swift b/iosApp/NuvioTV/Screens/DetailView.swift
+index d6bfca6..80128ed 100644
+--- a/iosApp/NuvioTV/Screens/DetailView.swift
++++ b/iosApp/NuvioTV/Screens/DetailView.swift
+@@ -1350,6 +1350,7 @@ struct DetailView: View {
+         // `onPlayPauseCommand` above), so ordinary focus movement between buttons/rows is unaffected.
+         .onMoveCommand { _ in userInteracted = true }
+         .onAppear {
++            CrashReporter.note("Detail: \(preview.name) [\(preview.type)]")
+             model.start()
+             // FEAT-8: one-shot per screen visit — a prior visit's expiry must not carry over.
+             backgroundTrailerStopped = false
+diff --git a/iosApp/NuvioTV/Screens/PlayerScreen.swift b/iosApp/NuvioTV/Screens/PlayerScreen.swift
+index 20691b8..e29fb4b 100644
+--- a/iosApp/NuvioTV/Screens/PlayerScreen.swift
++++ b/iosApp/NuvioTV/Screens/PlayerScreen.swift
+@@ -210,7 +210,10 @@ struct PlayerScreen: View {
+         // cancel for the same reason (the deciding view disappearing is not the player leaving);
+         // the clock's timer goes with the `@StateObject` when the player closes, and the host
+         // drops a callback for a context it no longer presents.
+-        .onAppear { armStartupLimit() }
++        .onAppear {
++            CrashReporter.note("Player: \(context.title) · \(context.providerName ?? "-") · \(CrashSessionRules.safeHost(context.url))")
++            armStartupLimit()
++        }
+         // Hosts that swap the context without rebuilding this view keep mpv pinned (`forcedMPV`),
+         // but the native engine never played the new context: its carried-over state is reset.
+         .onChange(of: context.id) { _, _ in
 diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
 index 1aa2b2d..8c9ad55 100644
 --- a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
@@ -349,6 +736,61 @@ index a37e92b..8ec49bb 100644
      /// Display names for the Library Source / Watch Progress Source pickers below, keyed by the
      /// shared repo's provider-neutral mode strings.
      private static let librarySourceLabels: [(name: String, code: String)] = [
+diff --git a/iosApp/NuvioTVTests/CrashReporterTests.swift b/iosApp/NuvioTVTests/CrashReporterTests.swift
+new file mode 100644
+index 0000000..429ed25
+--- /dev/null
++++ b/iosApp/NuvioTVTests/CrashReporterTests.swift
+@@ -0,0 +1,49 @@
++import XCTest
++@testable import NuvioTV
++
++/// Owner 12/01 crash reporting: the pure rules behind `CrashReporter`.
++final class CrashReporterTests: XCTestCase {
++    func testOnlyAForegroundEndIsAbnormal() {
++        XCTAssertTrue(CrashSessionRules.endedAbnormally(lastPhase: "active"))
++        XCTAssertFalse(CrashSessionRules.endedAbnormally(lastPhase: "background"))
++        XCTAssertFalse(CrashSessionRules.endedAbnormally(lastPhase: "terminated"))
++        XCTAssertFalse(CrashSessionRules.endedAbnormally(lastPhase: nil))
++    }
++
++    func testRingKeepsTheNewest() {
++        var ring: [Int] = []
++        for i in 1...7 { ring = CrashSessionRules.appended(ring, i, limit: 3) }
++        XCTAssertEqual(ring, [5, 6, 7])
++        XCTAssertEqual(CrashSessionRules.appended([1, 2], 3, limit: 0), [])
++    }
++
++    func testOnlyTheHostOfAStreamIsKept() {
++        let url = URL(string: "https://real-debrid.example/d/SECRETTOKEN123/file.mkv?token=abc")
++        XCTAssertEqual(CrashSessionRules.safeHost(url), "real-debrid.example")
++        XCTAssertEqual(CrashSessionRules.safeHost(nil), "-")
++    }
++
++    func testFatalRecordParses() {
++        let sig = CrashSessionRules.parseFatal("signal 11\n0 NuvioTV 0x1 foo\n1 NuvioTV 0x2 bar\n")
++        XCTAssertEqual(sig.signal, 11)
++        XCTAssertNil(sig.exception)
++        XCTAssertEqual(sig.stack.count, 2)
++        let exc = CrashSessionRules.parseFatal("exception NSRangeException: index 3 beyond bounds\nframe")
++        XCTAssertNil(exc.signal)
++        XCTAssertEqual(exc.exception, "NSRangeException: index 3 beyond bounds")
++        XCTAssertEqual(exc.stack, ["frame"])
++        XCTAssertNil(CrashSessionRules.parseFatal("").signal)
++    }
++
++    func testFullLinksInFreeTextKeepOnlyTheHost() {
++        let text = "bad URL https://real-debrid.example/d/SECRET/file.mkv?t=1 and http://x.test/a"
++        XCTAssertEqual(CrashSessionRules.scrubbed(text), "bad URL <real-debrid.example> and <x.test>")
++        XCTAssertEqual(CrashSessionRules.scrubbed("no links"), "no links")
++    }
++
++    func testPendingKeepsTheNewest() {
++        let names = ["report-3.json", "report-1.json", "report-2.json"]
++        XCTAssertEqual(CrashSessionRules.overflow(names, limit: 2), ["report-1.json"])
++        XCTAssertEqual(CrashSessionRules.overflow(names, limit: 5), [])
++    }
++}
 diff --git a/iosApp/NuvioTVTests/FolderHeaderGeometryTests.swift b/iosApp/NuvioTVTests/FolderHeaderGeometryTests.swift
 index 003b5e4..29bb7fe 100644
 --- a/iosApp/NuvioTVTests/FolderHeaderGeometryTests.swift

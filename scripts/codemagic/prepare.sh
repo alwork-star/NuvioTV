@@ -56,6 +56,14 @@ for plist in "$SUB/iosApp/NuvioTV/Info.plist" "$SUB/iosApp/NuvioTopShelf/Info.pl
     || /usr/libexec/PlistBuddy -c "Add :UIRequiredDeviceCapabilities: string arm64" "$plist"
 done
 
+# Crash reports (owner 12/01): the private Orion link the app posts a report to on the launch after an
+# abnormal end. A secure Codemagic variable (group nuviotv); unset (the tests workflow) = no reporting.
+if [ -n "${CRASH_REPORT_URL:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Add :NuvioCrashReportURL string $CRASH_REPORT_URL" "$SUB/iosApp/NuvioTV/Info.plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :NuvioCrashReportURL $CRASH_REPORT_URL" "$SUB/iosApp/NuvioTV/Info.plist"
+  echo "Crash reporting on"
+fi
+
 # Build number for TestFlight (the caller passes the next free number).
 if [ -n "${NEXT_BUILD_NUMBER:-}" ]; then
   sed -i '' "s/^CURRENT_PROJECT_VERSION=.*/CURRENT_PROJECT_VERSION=${NEXT_BUILD_NUMBER}/" "$SUB/iosApp/Configuration/Version.xcconfig"
