@@ -45,7 +45,7 @@ index 13493c9..5b56c3b 100644
                                  .cardFocusButtonStyle()
                                  .posterButtonShape()
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-index 30b21e2..f08abae 100644
+index 30b21e2..f231778 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
 +++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
 @@ -1379,8 +1379,11 @@ nonisolated enum FolderHeaderGeometry {
@@ -117,6 +117,26 @@ index 30b21e2..f08abae 100644
                          }
                          .cardFocusButtonStyle()
                          .posterButtonShape()
+@@ -2351,7 +2374,19 @@ struct FolderDetailView: View {
+             if hasChips {
+                 if bindsFocus {
+                     // F (FEAT-54): the chips fade at the row's edges like every other row.
++                    // 2026-12-01 (sim screenshots, run 6b0f2198): the chips scroll with their clip
++                    // off (for the focus lift), so a long last tab drew under the Year pill once Reset
++                    // widened the pills. Clip sideways only, with a short trailing fade; the lift
++                    // still draws above and below.
+                     chipsRow(bindsFocus: true).rowEdgeEffectStyle()
++                        .mask {
++                            HStack(spacing: 0) {
++                                Color.black
++                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
++                                    .frame(width: Theme.Spacing.lg)
++                            }
++                            .padding(.vertical, -Theme.Spacing.xl * 3)
++                        }
+                 } else {
+                     chipsRow(bindsFocus: false)
+                 }
 diff --git a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift b/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
 index 1aa2b2d..8c9ad55 100644
 --- a/iosApp/NuvioTV/Screens/ResultsRefinementControls.swift
