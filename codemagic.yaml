@@ -363,3 +363,91 @@ workflows:
       app_store_connect:
         auth: integration
         submit_to_testflight: false
+  nuvio-ios-adhoc:
+    name: Upstream Nuvio iPhone app, re-signed ad hoc for registered iPhones (no compile, no upload)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: Chorus
+    environment:
+      groups:
+        - nuviotv                          # CERTIFICATE_PRIVATE_KEY (the team's distribution certificate key)
+      vars:
+        IOS_BUNDLE_ID: com.adamle.nuvio    # our id for upstream's com.nuvio.media
+        WIDGET_SUFFIX: DownloadsWidgetExtension
+        UPSTREAM_REPO: NuvioMedia/NuvioMobile
+        UPSTREAM_TAG: "1.0.1"
+        IPA_ASSET: nuvio-1.0.1-full-release.ipa   # the "full" flavour (torrent engine included)
+        APPLE_TEAM_ID: 797U56LQ33
+        # DEVICE_UDID / DEVICE_NAME: set per run (the iPhone to register); blank = only already-registered devices
+      xcode: latest
+    scripts:
+      - name: Certificate and iPhone signing profiles
+        script: |
+          if [ -z "${CERTIFICATE_PRIVATE_KEY:-}" ]; then echo "CERTIFICATE_PRIVATE_KEY is not set" >&2; exit 1; fi
+          printf '%s\n' "$CERTIFICATE_PRIVATE_KEY" > /tmp/cert_key && chmod 600 /tmp/cert_key
+          # Reuse the team's existing distribution certificate; never mint a new one.
+          MATCH=$(app-store-connect list-certificates --type DISTRIBUTION --certificate-key @file:/tmp/cert_key --json 2>/dev/null || echo '[]')
+          [ "$(printf '%s' "$MATCH" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" -gt 0 ] || \
+            MATCH=$(app-store-connect list-certificates --type IOS_DISTRIBUTION --certificate-key @file:/tmp/cert_key --json 2>/dev/null || echo '[]')
+          if [ "$(printf '%s' "$MATCH" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" -eq 0 ]; then
+            echo "No existing distribution certificate matches CERTIFICATE_PRIVATE_KEY: stopping." >&2; exit 1
+          fi
+          # Register the iPhone (idempotent: an already-registered UDID is left as it is).
+          if [ -n "${DEVICE_UDID:-}" ]; then
+            app-store-connect devices register --platform IOS --udid "$DEVICE_UDID" --name "${DEVICE_NAME:-iPhone}" --ignore-registration-errors || true
+          fi
+          # Ad hoc profiles carry every device registered when they are made. The first run makes them;
+          # a later new device needs those two profiles deleted in the portal first (then this re-creates them).
+          app-store-connect fetch-signing-files "$IOS_BUNDLE_ID" --strict-match-identifier --type IOS_APP_ADHOC --create --certificate-key @file:/tmp/cert_key
+          app-store-connect fetch-signing-files "$IOS_BUNDLE_ID.$WIDGET_SUFFIX" --strict-match-identifier --type IOS_APP_ADHOC --create --certificate-key @file:/tmp/cert_key
+          keychain initialize
+          app-store-connect list-certificates --type DISTRIBUTION --certificate-key @file:/tmp/cert_key --save || \
+            app-store-connect list-certificates --type IOS_DISTRIBUTION --certificate-key @file:/tmp/cert_key --save
+          keychain add-certificates
+      - name: Build number
+        script: echo "NEXT_BUILD_NUMBER=${BUILD_NUMBER:-1}" >> "$CM_ENV"
+      - name: Download upstream's iPhone app and re-sign it
+        script: |
+          set -euo pipefail
+          W="$CM_BUILD_DIR/resign"; rm -rf "$W"; mkdir -p "$W/x"; cd "$W"
+          curl -fsSL -o upstream.ipa "https://github.com/$UPSTREAM_REPO/releases/download/$UPSTREAM_TAG/$IPA_ASSET"
+          unzip -q upstream.ipa -d x
+          APP=$(ls -d x/Payload/*.app); EXT="$APP/PlugIns/$WIDGET_SUFFIX.appex"
+          PB=/usr/libexec/PlistBuddy
+          # Our bundle ids and build number; the version stays upstream's.
+          $PB -c "Set :CFBundleIdentifier $IOS_BUNDLE_ID" "$APP/Info.plist"
+          $PB -c "Set :CFBundleIdentifier $IOS_BUNDLE_ID.$WIDGET_SUFFIX" "$EXT/Info.plist"
+          for p in "$APP/Info.plist" "$EXT/Info.plist"; do $PB -c "Set :CFBundleVersion $NEXT_BUILD_NUMBER" "$p"; done
+          # The profiles fetch-signing-files saved, matched by bundle id; entitlements come from them.
+          # Xcode 16+ keeps them in UserData; older layouts in MobileDevice. Matched on "<prefix>.<bundle id>".
+          profile_for() {
+            for f in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.mobileprovision \
+                     "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision; do
+              [ -f "$f" ] || continue
+              security cms -D -i "$f" > /tmp/pp.plist 2>/dev/null || continue
+              AI=$($PB -c 'Print :Entitlements:application-identifier' /tmp/pp.plist 2>/dev/null)
+              [ "${AI#*.}" = "$1" ] || continue
+              # Ad hoc profiles list devices; App Store ones do not.
+              $PB -c 'Print :ProvisionedDevices' /tmp/pp.plist >/dev/null 2>&1 && { echo "$f"; return; }
+            done
+          }
+          APP_PP=$(profile_for "$IOS_BUNDLE_ID"); EXT_PP=$(profile_for "$IOS_BUNDLE_ID.$WIDGET_SUFFIX")
+          [ -n "$APP_PP" ] && [ -n "$EXT_PP" ] || { echo "signing profiles not found" >&2; exit 1; }
+          security cms -D -i "$APP_PP" > app_pp.plist; $PB -x -c 'Print :Entitlements' app_pp.plist > app.ent
+          security cms -D -i "$EXT_PP" > ext_pp.plist; $PB -x -c 'Print :Entitlements' ext_pp.plist > ext.ent
+          IDENTITY=$(security find-identity -v -p codesigning | grep -m1 -E "Apple Distribution|iPhone Distribution" | awk '{print $2}')
+          [ -n "$IDENTITY" ] || { echo "no distribution identity in the keychain" >&2; exit 1; }
+          # Inside out: every framework and dylib, then the widget, then the app.
+          find "$APP" -name "*.framework" -type d | while read -r fw; do codesign -f -s "$IDENTITY" --timestamp=none "$fw"; done
+          find "$APP" -name "*.dylib" -type f | while read -r lib; do codesign -f -s "$IDENTITY" --timestamp=none "$lib"; done
+          cp "$EXT_PP" "$EXT/embedded.mobileprovision"
+          codesign -f -s "$IDENTITY" --entitlements ext.ent "$EXT"
+          cp "$APP_PP" "$APP/embedded.mobileprovision"
+          codesign -f -s "$IDENTITY" --entitlements app.ent "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          mkdir -p "$CM_BUILD_DIR/build/ios/ipa"
+          (cd x && zip -qry "$CM_BUILD_DIR/build/ios/ipa/Nuvio-$UPSTREAM_TAG-adhoc-$NEXT_BUILD_NUMBER.ipa" Payload)
+          ls -la "$CM_BUILD_DIR/build/ios/ipa"
+    artifacts:
+      - build/ios/ipa/*.ipa
