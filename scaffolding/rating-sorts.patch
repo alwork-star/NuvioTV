@@ -2040,7 +2040,7 @@ index 0000000..d58f3e3
 +    }
 +}
 diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
-index 541ea1b..846245c 100644
+index 541ea1b..412dfd9 100644
 --- a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
 +++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
 @@ -1,6 +1,7 @@
@@ -2096,7 +2096,7 @@ index 541ea1b..846245c 100644
      fun `no answer within the tuned timeout keeps the fetched order`() = runTest {
          val original = page("a", "b", "c")
 -        val slow = ResultsRatingFetcher { _, _, emit -> delay(10_000); emit("movie:c", 9.0) }
-+        val slow = ResultsRatingFetcher { _, _, emit -> delay(10_000); emit("movie:c", imdb(9.0)) }
++        val slow = ResultsRatingFetcher { _, _, emit -> delay(20_000); emit("movie:c", imdb(9.0)) }
          assertSame(original, original.rerankedForRatingSource(rating, slow))
      }
  
@@ -2104,9 +2104,10 @@ index 541ea1b..846245c 100644
      fun `ratings that arrived before the timeout are kept and the rest count as unrated`() = runTest {
          val partly = ResultsRatingFetcher { _, _, emit ->
 -            emit("movie:b", 9.0)
-+            emit("movie:b", imdb(9.0))
-             delay(10_000)
+-            delay(10_000)
 -            emit("movie:c", 9.5)
++            emit("movie:b", imdb(9.0))
++            delay(20_000)
 +            emit("movie:c", imdb(9.5))
          }
          assertEquals(listOf("b", "a", "c"), page("a", "b", "c").rerankedForRatingSource(rating, partly).items.map { it.id })
