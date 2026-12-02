@@ -1,9 +1,9 @@
 diff --git a/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
 new file mode 100644
-index 0000000..5fb8ab9
+index 0000000..83eb599
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/ResultsRefinementFocusUITests.swift
-@@ -0,0 +1,442 @@
+@@ -0,0 +1,461 @@
 +import XCTest
 +
 +/// The folder Grid page's header control row, driven with the remote the way a viewer does:
@@ -432,6 +432,25 @@ index 0000000..5fb8ab9
 +        note("[\(tag)] picked \(option) in \(pill); focus now \(focusName(app)) | \(focusDump(app))")
 +        shot("\(tag)-after-\(pill)-pick")
 +        return true
++    }
++
++    /// 2026-12-01 (build 170 showed "CRITICS…" chips): every score mark and tier on real artwork, for
++    /// the screenshot review before a build ships. The marks come from the DEBUG hook, no MDBList key.
++    func testScoreBadgeMarksShot() {
++        let tag = "badges"
++        guard let app = openFolder(stage: false, header: "compact", tag: tag,
++                                   extraArgs: ["-debug.scoreBadgeMarks", "imdb,metacritic,tomatoes,letterboxd,trakt,blend"]) else { return }
++        let first = app.descendants(matching: .any)["folder_grid_first_tile"]
++        guard first.waitForExistence(timeout: 60) else {
++            shot("\(tag)-no-grid")
++            XCTFail("[\(tag)] the folder grid never showed")
++            return
++        }
++        pause(8)
++        shot("\(tag)-grid")
++        press(.down, times: 2, gap: 0.8)
++        pause(4)
++        shot("\(tag)-grid-down")
 +    }
 +
 +    func testClassicGridControlRowWalk() { walkControlRow(stage: false) }

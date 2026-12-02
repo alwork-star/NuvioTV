@@ -161,7 +161,8 @@ workflows:
           bash scaffolding/build-quickjs-tvos.sh "$QJS"
       - name: Point the project at our bundle ids
         script: bash scripts/codemagic/prepare.sh
-      - name: JVM tests before the long compile (public-API AES-GCM, results Year/Sort refinement)
+      - &jvmtests
+        name: JVM tests before the long compile (public-API AES-GCM, results Year/Sort refinement)
         script: |
           # The GCM rewrite for ITMS-90338 is hand-written crypto: prove it on the JVM before the long
           # tvOS compile. A wrong tag would silently break add-ons that use AES-GCM.
@@ -243,6 +244,7 @@ workflows:
       - *sources
       - name: Point the project at our bundle ids
         script: bash scripts/codemagic/prepare.sh
+      - *jvmtests
       - name: Unit tests on a tvOS simulator
         script: |
           [ -n "${TEST_CLASSES:-}" ] && [ "$TEST_CLASSES" != "none" ] || { echo "No unit test classes set; skipped"; exit 0; }

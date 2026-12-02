@@ -1,18 +1,18 @@
 diff --git a/iosApp/NuvioTV/DesignSystem/PosterCard.swift b/iosApp/NuvioTV/DesignSystem/PosterCard.swift
-index 24e91e8..4e4575d 100644
+index 24e91e8..332ddfa 100644
 --- a/iosApp/NuvioTV/DesignSystem/PosterCard.swift
 +++ b/iosApp/NuvioTV/DesignSystem/PosterCard.swift
 @@ -1027,6 +1027,9 @@ struct PosterCard: View {
      /// Library L1 (2026-10-04): a watched tick or a progress bar on the artwork. nil (every call
      /// site but the Library grid) draws nothing, and the overlay below then holds no view.
      var watchBadge: PosterWatchBadge? = nil
-+    /// 2026-12-01: the active rating sort's score for this title ("MC 88", "Critics 91"), top
++    /// 2026-12-01: the active rating sort's score for this title (source mark + "8.1", "91"), top
 +    /// leading on the artwork (the watched tick owns top trailing). nil draws nothing.
-+    var scoreBadge: String? = nil
++    var scoreBadge: PosterScoreBadge? = nil
      /// Search & Discover batch 2026-10-06 (device pass 6b): an optional caption line under the
      /// title — Search's "Found in …". Drawn as an OVERLAY hanging below the title (the pattern
      /// `LandscapeCard.subtitle` uses), so it rides `CardCaptionFocusDrop` with the caption; a line
-@@ -1203,6 +1206,17 @@ struct PosterCard: View {
+@@ -1203,6 +1206,16 @@ struct PosterCard: View {
                              .padding(inset)
                      }
                  }
@@ -20,8 +20,7 @@ index 24e91e8..4e4575d 100644
 +                // badge so it lifts and scales with the artwork. Static text, never hit-tested.
 +                .overlay(alignment: .topLeading) {
 +                    if let scoreBadge {
-+                        CardAirDatePill(text: scoreBadge)
-+                            .textCase(nil)
++                        PosterScoreBadgeView(badge: scoreBadge)
 +                            .padding(Theme.Spacing.sm + inset)
 +                            .allowsHitTesting(false)
 +                            .accessibilityHidden(true)
@@ -30,6 +29,180 @@ index 24e91e8..4e4575d 100644
                  // FEAT-14 (final): the ring is drawn on the artwork, inside its own clip bounds —
                  // same inside-strokeBorder treatment as the trailer surface's ring in
                  // `InlineTrailerCard`. See the file-level comment above for why this replaced the
+diff --git a/iosApp/NuvioTV/DesignSystem/PosterScoreBadge.swift b/iosApp/NuvioTV/DesignSystem/PosterScoreBadge.swift
+new file mode 100644
+index 0000000..8e692a2
+--- /dev/null
++++ b/iosApp/NuvioTV/DesignSystem/PosterScoreBadge.swift
+@@ -0,0 +1,168 @@
++import SwiftUI
++
++/// 2026-12-01 (device feedback on build 170: "CRITICS…" chips): a poster's score under a rating
++/// sort, drawn as the source's mark plus the score, never the sort's name (the Sort pill already
++/// says which sort is on). `mark` is the sort's badge mark from the shared tuning: a rating source
++/// id (`imdb`, `metacritic`, `tomatoes`, `letterboxd`, `trakt`) or `blend`; any other id draws the
++/// blend star. `tier` (0 low, 1 mid, 2 high) comes from the shared tuning's score thresholds.
++nonisolated struct PosterScoreBadge: Equatable {
++    var mark: String
++    var text: String
++    var tier: Int
++}
++
++/// The mark registry: each rating source's brand mark, drawn from shapes and text (the app ships no
++/// third-party logos). Brand colours are the services' published ones; the tier tints are the
++/// score scale's. One place to edit, so a new source is one entry here plus its id in the tuning.
++nonisolated enum PosterScoreMarks {
++    enum Mark {
++        /// A filled rounded tile with a word in it (IMDb's yellow "IMDb").
++        case wordTile(word: String, fill: Color, ink: Color)
++        /// The score itself sits in a tier-tinted square (Metacritic's convention).
++        case scoreTile
++        /// Fresh tomato at the mid tier and up, green splat below (Rotten Tomatoes).
++        case tomato
++        /// Three dots (Letterboxd's orange, green, blue).
++        case dots([Color])
++        /// A filled circle with a symbol (Trakt's red check).
++        case symbolDisc(symbol: String, fill: Color)
++        /// A tier-tinted star (the blends).
++        case star
++    }
++
++    static let marks: [String: Mark] = [
++        "imdb": .wordTile(word: "IMDb", fill: Color(red: 0.961, green: 0.773, blue: 0.094), ink: .black),
++        "metacritic": .scoreTile,
++        "tomatoes": .tomato,
++        "letterboxd": .dots([
++            Color(red: 1.0, green: 0.502, blue: 0.0),
++            Color(red: 0.0, green: 0.878, blue: 0.329),
++            Color(red: 0.251, green: 0.737, blue: 0.957),
++        ]),
++        "trakt": .symbolDisc(symbol: "checkmark", fill: Color(red: 0.929, green: 0.110, blue: 0.141)),
++    ]
++
++    static func mark(for id: String) -> Mark { marks[id.lowercased()] ?? .star }
++
++    /// Low, mid, high: grey, amber, green (Metacritic's red reads as an error on a poster wall).
++    static let tierTints: [Color] = [
++        Color(white: 0.62),
++        Color(red: 1.0, green: 0.776, blue: 0.2),
++        Color(red: 0.4, green: 0.8, blue: 0.2),
++    ]
++
++    static func tint(_ tier: Int) -> Color { tierTints[min(max(tier, 0), tierTints.count - 1)] }
++
++    /// Rotten Tomatoes' "rotten" splat green.
++    static let rottenSplat = Color(red: 0.494, green: 0.729, blue: 0.282)
++}
++
++struct PosterScoreBadgeView: View {
++    let badge: PosterScoreBadge
++
++    @ScaledMetric(relativeTo: .caption) private var markSize: CGFloat = 26
++
++    var body: some View {
++        Group {
++            if case .scoreTile = PosterScoreMarks.mark(for: badge.mark) {
++                // Metacritic: the score in its tinted square is the whole badge.
++                Text(badge.text)
++                    .foregroundStyle(Color.black)
++                    .padding(.horizontal, Theme.Spacing.xs)
++                    .frame(minWidth: markSize + Theme.Spacing.xs, minHeight: markSize + Theme.Spacing.xs)
++                    .background(PosterScoreMarks.tint(badge.tier), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
++            } else {
++                HStack(spacing: Theme.Spacing.xs) {
++                    markView
++                    Text(badge.text).foregroundStyle(Color.white)
++                }
++                .padding(.leading, Theme.Spacing.xxs)
++                .padding(.trailing, Theme.Spacing.sm)
++                .padding(.vertical, Theme.Spacing.xxs)
++                .background(Color.black.opacity(0.7), in: Capsule())
++            }
++        }
++        .font(Theme.Font.caption.weight(.bold))
++        .monospacedDigit()
++        .lineLimit(1)
++        .fixedSize()
++        .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
++    }
++
++    @ViewBuilder private var markView: some View {
++        switch PosterScoreMarks.mark(for: badge.mark) {
++        case let .wordTile(word, fill, ink):
++            Text(word)
++                .font(Theme.Font.caption.weight(.black))
++                .foregroundStyle(ink)
++                .padding(.horizontal, Theme.Spacing.xs)
++                .frame(minHeight: markSize)
++                .background(fill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
++        case .tomato:
++            if badge.tier >= 1 {
++                Text(verbatim: "\u{1F345}").frame(width: markSize, height: markSize)
++            } else {
++                Image(systemName: "drop.fill")
++                    .foregroundStyle(PosterScoreMarks.rottenSplat)
++                    .rotationEffect(.degrees(180))
++                    .frame(width: markSize, height: markSize)
++            }
++        case let .dots(colors):
++            HStack(spacing: markSize * 0.08) {
++                ForEach(colors.indices, id: \.self) { index in
++                    Circle().fill(colors[index]).frame(width: markSize * 0.36, height: markSize * 0.36)
++                }
++            }
++            .frame(height: markSize)
++        case let .symbolDisc(symbol, fill):
++            Image(systemName: symbol)
++                .font(.system(size: markSize * 0.5, weight: .heavy))
++                .foregroundStyle(Color.white)
++                .frame(width: markSize, height: markSize)
++                .background(fill, in: Circle())
++        case .star, .scoreTile:
++            Image(systemName: "star.fill")
++                .foregroundStyle(PosterScoreMarks.tint(badge.tier))
++                .frame(width: markSize, height: markSize)
++        }
++    }
++}
++
++extension PosterScoreBadge {
++    /// The shared badge for `preview` under the active sort, with its tint step; nil = no badge.
++    @MainActor static func current(for preview: MetaPreview) -> PosterScoreBadge? {
++        let scores = ResultsRatingScores.shared
++        guard let badge = scores.badge(preview: preview) else {
++            #if DEBUG
++            return debugBadge(for: preview)
++            #else
++            return nil
++            #endif
++        }
++        return PosterScoreBadge(mark: badge.mark, text: badge.text, tier: Int(scores.tier(badge: badge)))
++    }
++}
++
++#if DEBUG
++extension PosterScoreBadge {
++    /// Screenshot hook (no MDBList key on the simulator): `-debug.scoreBadgeMarks imdb,metacritic,…`
++    /// gives every poster without a real badge one of those marks and a stable made-up score, so the
++    /// UI gate can photograph each mark and tier on real artwork.
++    static func debugBadge(for preview: MetaPreview) -> PosterScoreBadge? {
++        guard let list = UserDefaults.standard.string(forKey: "debug.scoreBadgeMarks"), !list.isEmpty else { return nil }
++        let marks = list.split(separator: ",").map(String.init)
++        let seed = preview.id.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
++        let mark = marks[seed % marks.count]
++        let score = Double(40 + (seed / marks.count) % 58)
++        let text: String
++        switch mark {
++        case "imdb": text = String(format: "%.1f", score / 10)
++        case "letterboxd": text = String(format: "%.1f", score / 20)
++        case "tomatoes": text = "\(Int(score))%"
++        default: text = "\(Int(score))"
++        }
++        let tier = score >= 75 ? 2 : (score >= 60 ? 1 : 0)
++        return PosterScoreBadge(mark: mark, text: text, tier: tier)
++    }
++}
++#endif
 diff --git a/iosApp/NuvioTV/Diagnostics/CrashReporter.swift b/iosApp/NuvioTV/Diagnostics/CrashReporter.swift
 new file mode 100644
 index 0000000..73fa6e3
@@ -382,7 +555,7 @@ index 5c6a871..18c43bc 100644
          // enrichment for this launch, in memory, never written or synced. Before any repository load.
          TmdbDebugOverride.apply()
 diff --git a/iosApp/NuvioTV/Screens/CatalogGridView.swift b/iosApp/NuvioTV/Screens/CatalogGridView.swift
-index 13493c9..5b56c3b 100644
+index 13493c9..7e1cea1 100644
 --- a/iosApp/NuvioTV/Screens/CatalogGridView.swift
 +++ b/iosApp/NuvioTV/Screens/CatalogGridView.swift
 @@ -73,7 +73,8 @@ struct CatalogGridView: View {
@@ -391,12 +564,12 @@ index 13493c9..5b56c3b 100644
                                  NavigationLink(value: TitleRoute(preview: item)) {
 -                                    PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl)
 +                                    PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl,
-+                                               scoreBadge: model.showsRefinement ? ResultsRatingScores.shared.badge(preview: item) : nil)
++                                               scoreBadge: model.showsRefinement ? PosterScoreBadge.current(for: item) : nil)
                                  }
                                  .cardFocusButtonStyle()
                                  .posterButtonShape()
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
-index 30b21e2..8f17fc1 100644
+index 30b21e2..4a16ade 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
 +++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
 @@ -1379,8 +1379,11 @@ nonisolated enum FolderHeaderGeometry {
@@ -472,7 +645,7 @@ index 30b21e2..8f17fc1 100644
                          NavigationLink(value: TitleRoute(preview: item)) {
 -                            PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl)
 +                            PosterCard(title: item.name, imageURL: item.poster, fallbackImageURL: item.rawPosterUrl,
-+                                       scoreBadge: ResultsRatingScores.shared.badge(preview: item))
++                                       scoreBadge: PosterScoreBadge.current(for: item))
                          }
                          .cardFocusButtonStyle()
                          .posterButtonShape()
@@ -863,6 +1036,87 @@ index 826ec56..8ae272a 100644
  
      func testStandardKeepsFocusAndRest() { keepsFocusAndRest(style: "standard", rowOneTop: 522) }
  
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt
+index 7bf8667..a4386d9 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/catalog/CatalogRepository.kt
+@@ -233,15 +233,18 @@ object CatalogRepository {
+             activeJob = scope.launch {
+                 runCatching {
+                     when (val target = request.target) {
+-                        is CatalogTarget.Addon -> fetchCatalogPage(
+-                            manifestUrl = target.manifestUrl,
+-                            type = target.contentType,
+-                            catalogId = target.catalogId,
+-                            genre = target.genre,
+-                            search = target.search,
+-                            skip = requestedSkip.takeIf { it > 0 },
+-                            forceRefresh = forceRefresh,
+-                        ).refinedForResults(request.refinement)
++                        is CatalogTarget.Addon -> {
++                            suspend fun fetchAt(skip: Int) = fetchCatalogPage(
++                                manifestUrl = target.manifestUrl,
++                                type = target.contentType,
++                                catalogId = target.catalogId,
++                                genre = target.genre,
++                                search = target.search,
++                                skip = skip.takeIf { it > 0 },
++                                forceRefresh = forceRefresh,
++                            )
++                            fetchAt(requestedSkip).refinedForResults(request.refinement, isFirstPage = reset) { next -> fetchAt(next) }
++                        }
+ 
+                         is CatalogTarget.CollectionSource -> fetchCollectionSourcePage(
+                             target = target,
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt
+index f4f166e..1c26f43 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/FolderDetailRepository.kt
+@@ -479,13 +479,16 @@ object FolderDetailRepository {
+                         refinement = refinement,
+                     )
+ 
+-                    else -> fetchCatalogPage(
+-                        manifestUrl = requireNotNull(currentTab.manifestUrl),
+-                        type = currentTab.type,
+-                        catalogId = currentTab.catalogId,
+-                        genre = currentTab.genre,
+-                        skip = requestedSkip.takeIf { it > 0 },
+-                    ).refinedForResults(refinement)
++                    else -> {
++                        suspend fun fetchAt(skip: Int) = fetchCatalogPage(
++                            manifestUrl = requireNotNull(currentTab.manifestUrl),
++                            type = currentTab.type,
++                            catalogId = currentTab.catalogId,
++                            genre = currentTab.genre,
++                            skip = skip.takeIf { it > 0 },
++                        )
++                        fetchAt(requestedSkip).refinedForResults(refinement, isFirstPage = reset) { next -> fetchAt(next) }
++                    }
+                 }.withUnreleasedFilter()
+             }.onSuccess { page ->
+                 // UX-14 (Codex gate 2, rounds 5+8): cancellation is cooperative — a job cancelled
+@@ -576,11 +579,19 @@ object FolderDetailRepository {
+         if (!current.showAllTab) return
+         val sourceTabs = current.tabs.filter { !it.isAllTab }
+ 
++        // 2026-12-01: under a rating sort each source tab is ranked on its own, so the All tab merges
++        // them by score (round-robin would interleave two rankings instead of making one).
++        val refinement = activeInputsSnapshot?.refinement ?: ResultsRefinementState.current
+         // Round-robin merge
+         val merged = mutableListOf<MetaPreview>()
++        if (refinement.reranksByRating) {
++            merged += mergedByScore(sourceTabs.map { it.items }, key = { it.stableKey() }) {
++                ResultsRatingScores.scoreFor(it, refinement)
++            }
++        }
+         val seenKeys = mutableSetOf<String>()
+         val iterators = sourceTabs.map { it.items.iterator() }
+-        var hasMore = true
++        var hasMore = !refinement.reranksByRating
+         while (hasMore) {
+             hasMore = false
+             for (iterator in iterators) {
 diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
 index e77e4b3..e73f19a 100644
 --- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinement.kt
@@ -905,7 +1159,7 @@ index e77e4b3..e73f19a 100644
      companion object {
          val DEFAULT = ResultsRefinement()
 diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
-index b3609be..88252cf 100644
+index b3609be..f5f5b94 100644
 --- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
 +++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsRefinementState.kt
 @@ -1,9 +1,11 @@
@@ -968,7 +1222,7 @@ index b3609be..88252cf 100644
                          }
                      }
                  }
-@@ -99,26 +103,120 @@ internal object MdbListResultsRatingFetcher : ResultsRatingFetcher {
+@@ -99,26 +103,210 @@ internal object MdbListResultsRatingFetcher : ResultsRatingFetcher {
      private const val TMDB_ID_PREFIX = "tmdb:"
  }
  
@@ -976,6 +1230,83 @@ index b3609be..88252cf 100644
 +data class ResultsRatingScore(val score: Double, val display: String)
 +
 +/**
++ * A poster's score badge: [mark] is the sort's badge mark (a rating source id or
++ * [ResultsTuningSettings.BADGE_BLEND]), [text] the score as shown ("8.1", "83%", "91"), [score] the
++ * 0–100 value the tint is picked from ([ResultsRatingScores.tier]).
++ */
++data class ResultsScoreBadge(val mark: String, val text: String, val score: Double)
++
++/**
++ * The first page of a rating sort, ranked as one pool (2026-12-01): [first] plus the next source
++ * pages ([fetchMore], given the previous page's `nextSkip`) until [ResultsTuningSettings.ratingPoolSize]
++ * titles are in, the source runs out, or [ResultsTuningSettings.ratingPoolMaxPages] pages were read;
++ * then scored and sorted together. The returned page's `nextSkip` continues after the pool. A later
++ * page ([isFirstPage] false), or any sort that does not re-rank, is ranked on its own as before. A
++ * failed follow-up fetch ends the pool with what came in (the first page never fails here).
++ */
++internal suspend fun CatalogPage.pooledForRating(
++    refinement: ResultsRefinement,
++    isFirstPage: Boolean,
++    fetcher: ResultsRatingFetcher = MdbListResultsRatingFetcher,
++    fetchMore: suspend (nextSkip: Int) -> CatalogPage,
++): CatalogPage {
++    if (!refinement.reranksByRating || !isFirstPage) return rerankedForRatingSource(refinement, fetcher)
++    val tuning = refinement.tuning
++    var items = items
++    var raw = rawItemCount
++    var next = nextSkip
++    var pages = 1
++    while (items.size < tuning.ratingPoolSize && next != null && pages < tuning.ratingPoolMaxPages) {
++        val page = try {
++            fetchMore(next)
++        } catch (error: CancellationException) {
++            throw error
++        } catch (error: Throwable) {
++            break
++        }
++        pages += 1
++        items = com.nuvio.app.features.catalog.mergeCatalogItems(items, page.items)
++        raw += page.rawItemCount
++        next = page.nextSkip?.takeIf { it != next && page.rawItemCount > 0 }
++    }
++    return CatalogPage(items = items, rawItemCount = raw, nextSkip = next).rerankedForRatingSource(refinement, fetcher)
++}
++
++/**
++ * Several ranked lists merged into one by score (the folder's All tab under a rating sort): each
++ * step takes the head with the highest [score], unrated heads last, ties to the earlier list.
++ * Duplicates (same [key]) keep their first place. Each list keeps its own order. Pure.
++ */
++internal fun <T> mergedByScore(lists: List<List<T>>, key: (T) -> String, score: (T) -> Double?): List<T> {
++    val heads = IntArray(lists.size)
++    val seen = mutableSetOf<String>()
++    val merged = ArrayList<T>(lists.sumOf { it.size })
++    while (true) {
++        var best = -1
++        var bestScore = Double.NEGATIVE_INFINITY
++        for (i in lists.indices) {
++            val list = lists[i]
++            if (heads[i] >= list.size) continue
++            val s = score(list[heads[i]]) ?: Double.NEGATIVE_INFINITY
++            if (best == -1 || s > bestScore) {
++                best = i
++                bestScore = s
++            }
++        }
++        if (best == -1) return merged
++        val item = lists[best][heads[best]]
++        heads[best] += 1
++        if (seen.add(key(item))) merged.add(item)
++    }
++}
++
+ /**
+- * The Rating sort's second step: re-ranks one fetched page by the profile's chosen rating source
+- * ([ResultsTuningSettings.ratingSource]), highest first and stable, unrated titles after the rated
+- * ones in their fetched order ([rerankedByRating]). Never blocks or empties the page: no credential
+- * or an error keeps the page exactly as fetched (TMDB's order); at
+- * [ResultsTuningSettings.ratingTimeoutSeconds] the ratings that arrived so far are used and every
+- * other title counts as unrated. A no-op unless [ResultsRefinement.reranksByRating].
 + * [spec] applied to one title's [ratings] (pure): each source on 0–100, vote-weighted toward the
 + * prior when the recipe says so, then the weighted mean of the sources present. Null when fewer
 + * than `minSources` are present. A single-source recipe displays the source's own scale (IMDb
@@ -1026,26 +1357,45 @@ index b3609be..88252cf 100644
 + */
 +object ResultsRatingScores {
 +    private val lock = SynchronizedObject()
-+    private val badges = LinkedHashMap<String, String>()
++    private val badges = LinkedHashMap<String, ResultsScoreBadge>()
 +
-+    internal fun record(sortId: String, badge: String, scores: Map<String, ResultsRatingScore>, capacity: Int) {
++    internal fun record(sortId: String, mark: String, scores: Map<String, ResultsRatingScore>, capacity: Int) {
 +        if (capacity <= 0) return
 +        synchronized(lock) {
 +            scores.forEach { (key, score) ->
 +                val entry = entryKey(sortId, key)
 +                badges.remove(entry)
-+                badges[entry] = "$badge ${score.display}"
++                badges[entry] = ResultsScoreBadge(mark = mark, text = score.display, score = score.score)
 +            }
 +            while (badges.size > capacity) badges.remove(badges.keys.first())
 +        }
 +    }
 +
-+    /** The badge for [preview] under the active sort ("MC 88"), or null. */
-+    fun badge(preview: MetaPreview): String? = badgeFor(preview, ResultsRefinementState.current)
++    /** The badge for [preview] under the active sort, or null. */
++    fun badge(preview: MetaPreview): ResultsScoreBadge? = badgeFor(preview, ResultsRefinementState.current)
 +
-+    internal fun badgeFor(preview: MetaPreview, refinement: ResultsRefinement): String? {
++    internal fun badgeFor(preview: MetaPreview, refinement: ResultsRefinement): ResultsScoreBadge? {
 +        val sort = refinement.sort?.takeIf { it.reranks && !it.badge.isNullOrBlank() } ?: return null
 +        return synchronized(lock) { badges[entryKey(sort.id, ratingKey(preview))] }
++    }
++
++    /** [preview]'s 0–100 score under [refinement]'s rating sort, or null (unrated, or not a rating sort). */
++    internal fun scoreFor(preview: MetaPreview, refinement: ResultsRefinement): Double? {
++        val sort = refinement.sort?.takeIf { it.reranks } ?: return null
++        return synchronized(lock) { badges[entryKey(sort.id, ratingKey(preview))]?.score }
++    }
++
++    /**
++     * The badge's tint step for [badge] under the active tuning: 2 = high, 1 = mid, 0 = low
++     * ([ResultsTuningSettings.ratingBadgeHighScore] / [ResultsTuningSettings.ratingBadgeMidScore]).
++     */
++    fun tier(badge: ResultsScoreBadge): Int {
++        val tuning = ResultsTuningRepository.snapshot()
++        return when {
++            badge.score >= tuning.ratingBadgeHighScore -> 2
++            badge.score >= tuning.ratingBadgeMidScore -> 1
++            else -> 0
++        }
 +    }
 +
 +    /**
@@ -1064,13 +1414,7 @@ index b3609be..88252cf 100644
 +    private fun entryKey(sortId: String, key: String) = "$sortId|$key"
 +}
 +
- /**
-- * The Rating sort's second step: re-ranks one fetched page by the profile's chosen rating source
-- * ([ResultsTuningSettings.ratingSource]), highest first and stable, unrated titles after the rated
-- * ones in their fetched order ([rerankedByRating]). Never blocks or empties the page: no credential
-- * or an error keeps the page exactly as fetched (TMDB's order); at
-- * [ResultsTuningSettings.ratingTimeoutSeconds] the ratings that arrived so far are used and every
-- * other title counts as unrated. A no-op unless [ResultsRefinement.reranksByRating].
++/**
 + * A rating sort's second step: re-ranks one fetched page by the chosen option's recipe
 + * ([ResultsSortOption.rating]), highest first and stable, unrated titles after the rated ones in
 + * their fetched order ([rerankedByRating]), and records the badges ([ResultsRatingScores]). Never
@@ -1099,21 +1443,64 @@ index b3609be..88252cf 100644
              }
          }
      } catch (error: CancellationException) {
-@@ -126,8 +224,12 @@ internal suspend fun CatalogPage.rerankedForRatingSource(
+@@ -126,8 +314,11 @@ internal suspend fun CatalogPage.rerankedForRatingSource(
      } catch (error: Throwable) {
          return this
      }
 -    val ratings = synchronized(lock) { arrived.toMap() }
 -    val reranked = rerankedByRating(items, ratings)
 +    val scores = synchronized(lock) { arrived.toMap() }
-+    option.badge?.takeIf { it.isNotBlank() }?.let { badge ->
-+        ResultsRatingScores.record(option.id, badge, scores, refinement.tuning.ratingBadgeCacheSize)
-+    }
++    // Recorded even without a badge mark: the All tab merges its sources by these scores.
++    ResultsRatingScores.record(option.id, option.badge.orEmpty(), scores, refinement.tuning.ratingBadgeCacheSize)
 +    if (items.size < 2) return this
 +    val reranked = rerankedByRating(items, scores.mapValues { it.value.score })
      return if (reranked == items) this else copy(items = reranked)
  }
  
+@@ -196,22 +387,35 @@ internal suspend fun resolveRefinedCollectionSource(
+         ) ?: return CatalogPage(items = emptyList(), rawItemCount = 0, nextSkip = null)
+         val refined = source.copy(sortBy = sortBy, filters = filters)
+         return TmdbCollectionSourceResolver.resolve(source = refined, page = page)
+-            .rerankedForRatingSource(refinement)
++            .pooledForRating(refinement, isFirstPage = page <= 1) { next ->
++                TmdbCollectionSourceResolver.resolve(source = refined, page = next)
++            }
+     }
+-    val resolved = if (source.isTmdb) {
+-        TmdbCollectionSourceResolver.resolve(source = source, page = page)
++    suspend fun resolve(at: Int): CatalogPage = if (source.isTmdb) {
++        TmdbCollectionSourceResolver.resolve(source = source, page = at)
+     } else {
+-        TraktPublicListSourceResolver.resolve(source = source, page = page)
++        TraktPublicListSourceResolver.resolve(source = source, page = at)
+     }
+-    return refinement.refinePage(resolved, currentYear).rerankedForRatingSource(refinement)
++    return refinement.refinePage(resolve(page), currentYear)
++        .pooledForRating(refinement, isFirstPage = page <= 1) { next -> refinement.refinePage(resolve(next), currentYear) }
+ }
+ 
+-/** Client-side refinement of an add-on catalog page (year filter, sort, then the rating re-rank). */
+-internal suspend fun CatalogPage.refinedForResults(refinement: ResultsRefinement): CatalogPage =
++/**
++ * Client-side refinement of an add-on catalog page (year filter, sort, then the rating re-rank).
++ * [isFirstPage] with a rating sort fills the ranking pool from the following pages via [fetchMore]
++ * (given a `skip`, returns the raw page; [pooledForRating]).
++ */
++internal suspend fun CatalogPage.refinedForResults(
++    refinement: ResultsRefinement,
++    isFirstPage: Boolean = false,
++    fetchMore: suspend (nextSkip: Int) -> CatalogPage = { CatalogPage(items = emptyList(), rawItemCount = 0, nextSkip = null) },
++): CatalogPage =
+     if (refinement.isDefault) {
+         this
+     } else {
+-        refinement.refinePage(this, refinementCurrentYear()).rerankedForRatingSource(refinement)
++        val currentYear = refinementCurrentYear()
++        refinement.refinePage(this, currentYear)
++            .pooledForRating(refinement, isFirstPage) { next -> refinement.refinePage(fetchMore(next), currentYear) }
+     }
+ 
+ /** Same fallback as the resolver's private `tmdbType()`: unknown or missing → DISCOVER. */
 diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningRepository.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningRepository.kt
 index 0d15944..52c1c12 100644
 --- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningRepository.kt
@@ -1128,7 +1515,7 @@ index 0d15944..52c1c12 100644
  
      fun setTvRatingVoteFloor(value: Int) = update { it.copy(tvRatingVoteFloor = value) }
 diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
-index f983ad6..2eac260 100644
+index f983ad6..4d59ce0 100644
 --- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
 +++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
 @@ -10,8 +10,8 @@ import kotlinx.serialization.Serializable
@@ -1142,7 +1529,7 @@ index f983ad6..2eac260 100644
   *
   * The rules that read these stay pure: [ResultsRefinement] carries the group it was resolved with,
   * and the tests construct their own.
-@@ -19,16 +19,21 @@ import kotlinx.serialization.Serializable
+@@ -19,18 +19,39 @@ import kotlinx.serialization.Serializable
  @Serializable
  data class ResultsTuningSettings(
      /**
@@ -1163,15 +1550,35 @@ index f983ad6..2eac260 100644
 +    @SerialName("movie_rating_vote_floor") val movieRatingVoteFloor: Int = 100,
      /** The same for series. */
 -    @SerialName("tv_rating_vote_floor") val tvRatingVoteFloor: Int = 300,
+-    /** How long a page waits for its MDBList ratings before it keeps the TMDB order. */
+-    @SerialName("rating_timeout_seconds") val ratingTimeoutSeconds: Double = 4.0,
 +    @SerialName("tv_rating_vote_floor") val tvRatingVoteFloor: Int = 50,
 +    /** How many titles' score badges are remembered (a memory bound; the oldest go first). */
 +    @SerialName("rating_badge_cache_size") val ratingBadgeCacheSize: Int = 4000,
 +    /** How long the "why this order" caption stays up after a rating sort is picked. */
 +    @SerialName("rating_caption_seconds") val ratingCaptionSeconds: Double = 6.0,
-     /** How long a page waits for its MDBList ratings before it keeps the TMDB order. */
-     @SerialName("rating_timeout_seconds") val ratingTimeoutSeconds: Double = 4.0,
++    /**
++     * How long a rating sort waits for its MDBList ratings before it ranks with the ones that came in
++     * (the rest count as unrated). 2026-12-01: 12 s, since the first page now scores a whole pool.
++     */
++    @SerialName("rating_timeout_seconds") val ratingTimeoutSeconds: Double = 12.0,
++    /**
++     * How many titles a rating sort ranks together before the first page shows: the source's first
++     * pages are fetched until this many are in, scored and sorted as one list (2026-12-01; ranking
++     * each 20-title page on its own put page 2's best under page 1's unrated tail). Pages past the
++     * pool are ranked one by one after it.
++     */
++    @SerialName("rating_pool_size") val ratingPoolSize: Int = 100,
++    /** The most source pages fetched to fill the pool (a year filter can leave pages nearly empty). */
++    @SerialName("rating_pool_max_pages") val ratingPoolMaxPages: Int = 10,
++    /** A score badge's top tint from this 0–100 score up. */
++    @SerialName("rating_badge_high_score") val ratingBadgeHighScore: Double = 75.0,
++    /** A score badge's middle tint from this 0–100 score up (below: the low tint). */
++    @SerialName("rating_badge_mid_score") val ratingBadgeMidScore: Double = 60.0,
      /** The Year pill's presets, in menu order ("Any" and "Custom years…" are built in). */
-@@ -42,9 +47,8 @@ data class ResultsTuningSettings(
+     @SerialName("year_presets") val yearPresets: List<ResultsYearPresetSpec> = DEFAULT_YEAR_PRESETS,
+     /** The earliest year the Custom years entry accepts. */
+@@ -42,9 +63,8 @@ data class ResultsTuningSettings(
      @SerialName("top_shelf") val topShelf: TopShelfTuning = TopShelfTuning(),
      @SerialName("live_stream") val liveStream: LiveStreamTuning = LiveStreamTuning(),
  ) {
@@ -1183,7 +1590,7 @@ index f983ad6..2eac260 100644
  
      /**
       * The Custom years entry's parse: blank → 0 (an open bound), a whole number from
-@@ -69,30 +73,33 @@ data class ResultsTuningSettings(
+@@ -69,30 +89,37 @@ data class ResultsTuningSettings(
      fun sanitized(): ResultsTuningSettings {
          val defaults = ResultsTuningSettings()
          return copy(
@@ -1194,6 +1601,10 @@ index f983ad6..2eac260 100644
 +            ratingBadgeCacheSize = ratingBadgeCacheSize.takeIf { it >= 0 } ?: defaults.ratingBadgeCacheSize,
 +            ratingCaptionSeconds = ratingCaptionSeconds.takeIf { it >= 0.0 && it.isFinite() } ?: defaults.ratingCaptionSeconds,
              ratingTimeoutSeconds = ratingTimeoutSeconds.takeIf { it > 0.0 && it.isFinite() } ?: defaults.ratingTimeoutSeconds,
++            ratingPoolSize = ratingPoolSize.takeIf { it >= 0 } ?: defaults.ratingPoolSize,
++            ratingPoolMaxPages = ratingPoolMaxPages.takeIf { it >= 1 } ?: defaults.ratingPoolMaxPages,
++            ratingBadgeHighScore = ratingBadgeHighScore.takeIf { it.isFinite() } ?: defaults.ratingBadgeHighScore,
++            ratingBadgeMidScore = ratingBadgeMidScore.takeIf { it.isFinite() } ?: defaults.ratingBadgeMidScore,
              yearPresets = yearPresets
                  .filter { it.id.isNotBlank() && it.id != ResultsRefinement.ANY_YEAR_ID && it.id != ResultsRefinement.CUSTOM_YEAR_ID }
                  .distinctBy { it.id },
@@ -1221,7 +1632,7 @@ index f983ad6..2eac260 100644
              ResultsChoice(RATING_SOURCE_TMDB, "TMDB"),
          )
  
-@@ -107,6 +114,34 @@ data class ResultsTuningSettings(
+@@ -107,6 +134,37 @@ data class ResultsTuningSettings(
              ResultsYearPresetSpec(id = "older", label = "Older (before 1980)", to = 1979),
          )
  
@@ -1248,15 +1659,18 @@ index f983ad6..2eac260 100644
 +            section = SECTION_BLENDED, badge = badge, rating = spec,
 +        )
 +
-+        private fun single(source: String, label: String, badge: String) = ResultsSortOption(
++        /** A blend's badge mark: a star before its 0–100 score (singles use their source id as the mark). */
++        const val BADGE_BLEND = "blend"
++
++        private fun single(source: String, label: String) = ResultsSortOption(
 +            id = "rating_$source", label = label, kind = ResultsSort.RATING, tmdbMovieSort = VOTE_COUNT, tmdbTvSort = VOTE_COUNT,
-+            section = SECTION_BY_SOURCE, badge = badge, rating = ResultsRatingSpec(components = listOf(c(source, 1.0))),
++            section = SECTION_BY_SOURCE, badge = source, rating = ResultsRatingSpec(components = listOf(c(source, 1.0))),
 +        )
 +
          val DEFAULT_SORT_OPTIONS = listOf(
              ResultsSortOption(id = ResultsRefinement.ORIGINAL_SORT_ID, label = "Original", kind = ResultsSort.ORIGINAL),
              ResultsSortOption(
-@@ -117,25 +152,45 @@ data class ResultsTuningSettings(
+@@ -117,25 +175,45 @@ data class ResultsTuningSettings(
                  tmdbTvSort = TmdbCollectionSort.POPULAR_DESC.value,
              ),
              ResultsSortOption(
@@ -1279,27 +1693,27 @@ index f983ad6..2eac260 100644
                  tmdbMovieSort = TmdbCollectionSort.VOTE_COUNT_DESC.value,
                  tmdbTvSort = TmdbCollectionSort.VOTE_COUNT_DESC.value,
              ),
-+            blend("best_overall", "Best Overall", "Best", ResultsRatingSpec(
++            blend("best_overall", "Best Overall", BADGE_BLEND, ResultsRatingSpec(
 +                components = listOf(c(MC, 30.0), c(LB, 25.0), c(IMDB, 25.0), c(RT, 20.0)), minSources = 2,
 +            )),
-+            blend("critics_picks", "Critics' Picks", "Critics", ResultsRatingSpec(
++            blend("critics_picks", "Critics' Picks", BADGE_BLEND, ResultsRatingSpec(
 +                components = listOf(c(MC, 45.0), c(RT, 25.0), c(LB, 20.0), c(IMDB, 10.0)), minSources = 2,
 +            )),
-+            blend("crowd_favorites", "Crowd Favorites", "Crowd", ResultsRatingSpec(
++            blend("crowd_favorites", "Crowd Favorites", BADGE_BLEND, ResultsRatingSpec(
 +                components = listOf(c(IMDB, 40.0), c(LB, 30.0), c(TRAKT, 15.0), c(MC, 15.0)), minSources = 2,
 +            )),
-+            blend("most_trusted", "Most Trusted", "Trusted", ResultsRatingSpec(
++            blend("most_trusted", "Most Trusted", BADGE_BLEND, ResultsRatingSpec(
 +                components = listOf(c(MC, 30.0), c(LB, 25.0), c(IMDB, 25.0), c(RT, 20.0)), minSources = 2,
 +                voteWeighted = true,
 +                // Votes at which a source's score counts half its own, half the prior: critic
 +                // sources have tens of reviews, audience sites thousands of votes.
 +                halfConfidenceVotes = mapOf(IMDB to 5000, LB to 5000, TRAKT to 1000, RT to 40, MC to 15),
 +            )),
-+            single(IMDB, "IMDb", "IMDb"),
-+            single(MC, "Metacritic", "MC"),
-+            single(LB, "Letterboxd", "LB"),
-+            single(RT, "Rotten Tomatoes", "RT"),
-+            single(TRAKT, "Trakt", "Trakt"),
++            single(IMDB, "IMDb"),
++            single(MC, "Metacritic"),
++            single(LB, "Letterboxd"),
++            single(RT, "Rotten Tomatoes"),
++            single(TRAKT, "Trakt"),
 +            // TMDB: no components, so no MDBList re-rank; TMDB's own vote_average order.
              ResultsSortOption(
 -                id = "release_date",
@@ -1313,13 +1727,17 @@ index f983ad6..2eac260 100644
              ),
          )
  
-@@ -190,9 +245,77 @@ data class ResultsSortOption(
+@@ -190,9 +268,81 @@ data class ResultsSortOption(
      val kind: ResultsSort = ResultsSort.ORIGINAL,
      @SerialName("tmdb_movie_sort") val tmdbMovieSort: String? = null,
      @SerialName("tmdb_tv_sort") val tmdbTvSort: String? = null,
 +    /** The Sort menu section it is listed under; null = the top group. */
 +    val section: String? = null,
-+    /** The short name on a poster's score badge while this sort is on ("MC" → "MC 88"); null = no badge. */
++    /**
++     * The mark on a poster's score badge while this sort is on: a rating source id (the TV draws
++     * that source's logo mark before the score) or [ResultsTuningSettings.BADGE_BLEND] (a star); an
++     * id the TV has no mark for draws the star. Null = no badge.
++     */
 +    val badge: String? = null,
 +    /** A rating sort's recipe: which MDBList ratings, how they are weighted. Null with kind RATING = TMDB order. */
 +    val rating: ResultsRatingSpec? = null,
@@ -1483,10 +1901,10 @@ index c17be50..878b2e7 100644
 +    }
 diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementBlendTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementBlendTest.kt
 new file mode 100644
-index 0000000..987789d
+index 0000000..d58f3e3
 --- /dev/null
 +++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementBlendTest.kt
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,134 @@
 +package com.nuvio.app.features.collection
 +
 +import com.nuvio.app.features.details.MetaExternalRating
@@ -1593,16 +2011,36 @@ index 0000000..987789d
 +        val b = MetaPreview(id = "b", type = "movie", name = "b")
 +        val critics = ResultsRefinement.fromKeys("any", 0, 0, "critics_picks", defaults)
 +        val imdb = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", defaults)
-+        ResultsRatingScores.record("critics_picks", "Critics", mapOf(ratingKey(a) to ResultsRatingScore(91.0, "91")), capacity = 1)
-+        assertEquals("Critics 91", ResultsRatingScores.badgeFor(a, critics))
-+        ResultsRatingScores.record("critics_picks", "Critics", mapOf(ratingKey(b) to ResultsRatingScore(80.0, "80")), capacity = 1)
++        ResultsRatingScores.record("critics_picks", "blend", mapOf(ratingKey(a) to ResultsRatingScore(91.0, "91")), capacity = 1)
++        assertEquals(ResultsScoreBadge("blend", "91", 91.0), ResultsRatingScores.badgeFor(a, critics))
++        assertEquals(91.0, ResultsRatingScores.scoreFor(a, critics))
++        ResultsRatingScores.record("critics_picks", "blend", mapOf(ratingKey(b) to ResultsRatingScore(80.0, "80")), capacity = 1)
 +        assertNull(ResultsRatingScores.badgeFor(a, critics), "the oldest badge went first")
-+        assertEquals("Critics 80", ResultsRatingScores.badgeFor(b, critics))
++        assertEquals("80", ResultsRatingScores.badgeFor(b, critics)?.text)
 +        assertNull(ResultsRatingScores.badgeFor(b, imdb), "a badge never shows under another sort")
++    }
++
++    @Test
++    fun `badge marks are the source for singles and the blend star for blends`() {
++        val options = defaults.sortOptions.associateBy { it.id }
++        assertEquals("blend", options.getValue("critics_picks").badge)
++        assertEquals("imdb", options.getValue("rating_imdb").badge)
++        assertEquals("tomatoes", options.getValue("rating_tomatoes").badge)
++        assertNull(options.getValue("rating_tmdb").badge)
++    }
++
++    @Test
++    fun `the All tab merges ranked sources by score, unrated last, duplicates once`() {
++        val score = mapOf("m1" to 90.0, "m2" to 70.0, "s1" to 95.0, "s2" to 60.0)
++        val merged = mergedByScore(
++            listOf(listOf("m1", "m2", "mx"), listOf("s1", "m1", "s2", "sx")),
++            key = { it },
++        ) { score[it] }
++        assertEquals(listOf("s1", "m1", "m2", "s2", "mx", "sx"), merged)
 +    }
 +}
 diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
-index 541ea1b..d40b5af 100644
+index 541ea1b..846245c 100644
 --- a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
 +++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementRerankTest.kt
 @@ -1,6 +1,7 @@
@@ -1692,6 +2130,44 @@ index 541ea1b..d40b5af 100644
          val popularity = ResultsRefinement.fromKeys("any", 0, 0, "popularity", ResultsTuningSettings.DEFAULT)
          val original = page("a", "b")
          assertSame(original, original.rerankedForRatingSource(tmdb, failing))
+@@ -132,4 +138,37 @@ class ResultsRefinementRerankTest {
+     }
+ 
+     // endregion
++
++    // region Pool (2026-12-01)
++
++    @Test
++    fun `the first page of a rating sort ranks a pool of following pages together`() = runTest {
++        val tuning = ResultsTuningSettings.DEFAULT.copy(ratingPoolSize = 6)
++        val pooled = ResultsRefinement.fromKeys("any", 0, 0, "rating_imdb", tuning)
++        val pages = mapOf(2 to listOf("c", "d"), 3 to listOf("e", "f"), 4 to listOf("g", "h"))
++        val asked = mutableListOf<Int>()
++        val first = CatalogPage(items = listOf(item("a"), item("b")), rawItemCount = 2, nextSkip = 2)
++        val result = first.pooledForRating(pooled, isFirstPage = true, fetcher = answering(ratings("f" to 9.0, "b" to 8.0, "c" to 7.0))) { next ->
++            asked += next
++            CatalogPage(items = pages.getValue(next).map { item(it) }, rawItemCount = 2, nextSkip = next + 1)
++        }
++        assertEquals(listOf(2, 3), asked, "stops once the pool holds 6 titles")
++        assertEquals(listOf("f", "b", "c", "a", "d", "e"), result.items.map { it.id })
++        assertEquals(4, result.nextSkip, "the next load continues after the pool")
++    }
++
++    @Test
++    fun `a later page and a failed follow-up fetch keep to the page alone`() = runTest {
++        val later = page("a", "b").pooledForRating(rating, isFirstPage = false, fetcher = answering(ratings("b" to 9.0))) {
++            error("must not be called")
++        }
++        assertEquals(listOf("b", "a"), later.items.map { it.id })
++        val broken = page("a", "b").pooledForRating(rating, isFirstPage = true, fetcher = answering(ratings("b" to 9.0))) {
++            error("network")
++        }
++        assertEquals(listOf("b", "a"), broken.items.map { it.id })
++        assertEquals(20, broken.nextSkip)
++    }
++
++    // endregion
+ }
 diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt
 index 81fe8e9..9c013b9 100644
 --- a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTest.kt
@@ -1772,7 +2248,7 @@ index 81fe8e9..9c013b9 100644
  
      @Test
 diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt
-index dc7d148..db91bff 100644
+index dc7d148..2893461 100644
 --- a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt
 +++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/ResultsRefinementTuningTest.kt
 @@ -26,18 +26,16 @@ class ResultsRefinementTuningTest {
@@ -1784,11 +2260,12 @@ index dc7d148..db91bff 100644
 -        assertEquals(listOf("imdb", "tomatoes", "metacritic", "tmdb"), defaults.ratingSources.map { it.id })
 -        assertEquals(1000, defaults.movieRatingVoteFloor)
 -        assertEquals(300, defaults.tvRatingVoteFloor)
+-        assertEquals(4.0, defaults.ratingTimeoutSeconds)
 +    fun `defaults are today's values with the folder-first vote floors`() {
 +        assertEquals(listOf("imdb", "metacritic", "letterboxd", "tomatoes", "trakt", "tmdb"), defaults.ratingSources.map { it.id })
 +        assertEquals(100, defaults.movieRatingVoteFloor)
 +        assertEquals(50, defaults.tvRatingVoteFloor)
-         assertEquals(4.0, defaults.ratingTimeoutSeconds)
++        assertEquals(12.0, defaults.ratingTimeoutSeconds)
          assertEquals(
              listOf("this_year", "last_5_years", "2020s", "2010s", "2000s", "1990s", "1980s", "older"),
              defaults.yearPresets.map { it.id },
@@ -1880,9 +2357,10 @@ index dc7d148..db91bff 100644
              },
          )
 -        assertEquals(1000, decoded.movieRatingVoteFloor)
-+        assertEquals(100, decoded.movieRatingVoteFloor)
-         assertEquals(4.0, decoded.ratingTimeoutSeconds)
+-        assertEquals(4.0, decoded.ratingTimeoutSeconds)
 -        assertEquals("imdb", decoded.ratingSource)
++        assertEquals(100, decoded.movieRatingVoteFloor)
++        assertEquals(12.0, decoded.ratingTimeoutSeconds)
          assertEquals(listOf("a"), decoded.yearPresets.map { it.id }, "built-in ids and duplicates are dropped")
      }
  
