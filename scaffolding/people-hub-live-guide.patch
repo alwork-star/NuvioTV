@@ -907,10 +907,10 @@ index f61b193..6243a0b 100644
                  guard let pick = homePostPlayPending else { return }
 diff --git a/iosApp/NuvioTV/Screens/LiveGuideView.swift b/iosApp/NuvioTV/Screens/LiveGuideView.swift
 new file mode 100644
-index 0000000..dc75581
+index 0000000..82f000f
 --- /dev/null
 +++ b/iosApp/NuvioTV/Screens/LiveGuideView.swift
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,298 @@
 +import SwiftUI
 +import Combine
 +import SharedCore
@@ -1136,12 +1136,14 @@ index 0000000..dc75581
 +            .accessibilityHidden(true)
 +    }
 +
-+    /// First open: focus the earliest live game, else the first game, so Select plays something now.
++    /// First open: focus the top-most row's earliest live game (reading order, and an untimed live
++    /// game's guessed start never outranks a real one), else the first game, so Select plays something now.
 +    private func focusFirst(_ guide: LiveGuideModel) {
 +        guard !didInitialFocus else { return }
 +        didInitialFocus = true
-+        let events = guide.rows.flatMap { $0.lanes.flatMap { $0 } }
-+        let pick = events.filter(\.isLive).min { $0.startEpochMs < $1.startEpochMs } ?? events.first
++        let liveRow = guide.rows.first { row in row.lanes.contains { lane in lane.contains(where: \.isLive) } }
++        let pick = liveRow?.lanes.flatMap { $0 }.filter(\.isLive).min { $0.startEpochMs < $1.startEpochMs }
++            ?? guide.rows.first?.lanes.first?.first
 +        DispatchQueue.main.async { focusedKey = pick?.key }
 +    }
 +}
@@ -1519,7 +1521,7 @@ index a1651de..7dd2a01 100644
      private func collection(_ folder: CollectionFolder) -> NuvioCollection {
 diff --git a/iosApp/NuvioTVUITests/LiveGuideUITests.swift b/iosApp/NuvioTVUITests/LiveGuideUITests.swift
 new file mode 100644
-index 0000000..a2f8da1
+index 0000000..99bad40
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/LiveGuideUITests.swift
 @@ -0,0 +1,303 @@
@@ -1797,11 +1799,11 @@ index 0000000..a2f8da1
 +                          "sport row \(name) is missing")
 +        }
 +
-+        // 3. Focus starts on a live game (the earliest: the Chiefs).
++        // 3. Focus starts on the top row's earliest live game (Football: the Chiefs), not the untimed Celtics.
 +        let start = poll(10) { focusedBlock(app) != nil }
 +        let first = focusedBlock(app)
 +        note("initial focus: \(focusDump(app))")
-+        XCTAssertTrue(start && (first?.label.contains("ZZ Chiefs") ?? false), "focus should start on the earliest live game")
++        XCTAssertTrue(start && (first?.label.contains("ZZ Chiefs") ?? false), "focus should start on the top row's earliest live game (the Chiefs)")
 +
 +        // 4. Remote walk: Down to the next lane/row, Right along time; every press lands on a block.
 +        var path: [String] = [first?.label ?? "-"]
