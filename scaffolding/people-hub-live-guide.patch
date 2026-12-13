@@ -907,10 +907,10 @@ index f61b193..6243a0b 100644
                  guard let pick = homePostPlayPending else { return }
 diff --git a/iosApp/NuvioTV/Screens/LiveGuideView.swift b/iosApp/NuvioTV/Screens/LiveGuideView.swift
 new file mode 100644
-index 0000000..291b236
+index 0000000..6a372d4
 --- /dev/null
 +++ b/iosApp/NuvioTV/Screens/LiveGuideView.swift
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,319 @@
 +import SwiftUI
 +import Combine
 +import SharedCore
@@ -979,6 +979,8 @@ index 0000000..291b236
 +    static let blockGap: CGFloat = 8
 +    static let nowLineWidth: CGFloat = 4
 +    static let nowMarkerSize: CGFloat = 16
++    /// Padding inside the clipped grid so a focused block's 4% lift and shadow are not cut off.
++    static let focusRoom: CGFloat = 24
 +    static let refreshSeconds: TimeInterval = 60
 +}
 +
@@ -1063,14 +1065,7 @@ index 0000000..291b236
 +                            .frame(width: LiveGuideLayout.labelColumnWidth, height: rowHeight(row), alignment: .leading)
 +                    }
 +                }
-+                // Games scrolled left pass UNDER the labels (the grid draws past its edge for the
-+                // focus lift), so the column is opaque and on top, its fill reaching off-screen left.
 +                .padding(.trailing, Theme.Spacing.md)
-+                .background(alignment: .trailing) {
-+                    Theme.Palette.background.frame(width: LiveGuideLayout.labelColumnWidth + Theme.Spacing.screen * 2)
-+                        .padding(.vertical, -Theme.Spacing.xl)
-+                }
-+                .zIndex(1)
 +                ScrollViewReader { proxy in
 +                    ScrollView(.horizontal) {
 +                        ZStack(alignment: .topLeading) {
@@ -1089,9 +1084,13 @@ index 0000000..291b236
 +                            nowMarker(guide)
 +                        }
 +                        .frame(width: totalWidth, alignment: .topLeading)
-+                        .padding(.vertical, Theme.Spacing.sm)
++                        // Room inside the clip for the focused block's lift and shadow.
++                        .padding(.vertical, LiveGuideLayout.focusRoom)
++                        .padding(.horizontal, LiveGuideLayout.focusRoom)
 +                    }
-+                    .scrollClipDisabled()
++                    // Clipped (unlike most rows): games scrolled left must not draw over the sport
++                    // labels, which sit outside this scroll view.
++                    .scrollClipDisabled(false)
 +                    .onAppear {
 +                        proxy.scrollTo(nowSlot, anchor: .leading)
 +                        focusFirst(guide)
