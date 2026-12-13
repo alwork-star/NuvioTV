@@ -767,6 +767,16 @@ index 0000000..f1d304b
 +    }
 +    return formatter.stringFromDate(NSDate.dateWithTimeIntervalSince1970(epochMs / 1000.0))
 +}
+diff --git a/iosApp/NuvioTV/DesignSystem/PosterScoreBadge.swift b/iosApp/NuvioTV/DesignSystem/PosterScoreBadge.swift
+index 8e692a2..0a1ac07 100644
+--- a/iosApp/NuvioTV/DesignSystem/PosterScoreBadge.swift
++++ b/iosApp/NuvioTV/DesignSystem/PosterScoreBadge.swift
+@@ -1,4 +1,5 @@
+ import SwiftUI
++import SharedCore
+ 
+ /// 2026-12-01 (device feedback on build 170: "CRITICS…" chips): a poster's score under a rating
+ /// sort, drawn as the source's mark plus the score, never the sort's name (the Sort pill already
 diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
 index 4a16ade..c5d1466 100644
 --- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
@@ -897,11 +907,12 @@ index f61b193..6243a0b 100644
                  guard let pick = homePostPlayPending else { return }
 diff --git a/iosApp/NuvioTV/Screens/LiveGuideView.swift b/iosApp/NuvioTV/Screens/LiveGuideView.swift
 new file mode 100644
-index 0000000..e5eceb1
+index 0000000..dc75581
 --- /dev/null
 +++ b/iosApp/NuvioTV/Screens/LiveGuideView.swift
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,296 @@
 +import SwiftUI
++import Combine
 +import SharedCore
 +
 +/// The live sports guide (owner 2026-12-13, "classic TV grid"): a folder with layout "guide" opens
@@ -1198,11 +1209,12 @@ index 0000000..e5eceb1
 +}
 diff --git a/iosApp/NuvioTV/Screens/PeopleHubView.swift b/iosApp/NuvioTV/Screens/PeopleHubView.swift
 new file mode 100644
-index 0000000..a47c581
+index 0000000..14922cc
 --- /dev/null
 +++ b/iosApp/NuvioTV/Screens/PeopleHubView.swift
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,200 @@
 +import SwiftUI
++import Combine
 +import SharedCore
 +
 +/// The People hub (owner 2026-12-13): one page with Directors / Actors / Together tabs over the
