@@ -13,7 +13,7 @@ workflows:
       vars:
         APP_BUNDLE_ID: com.adamle.nuviotv
         APPLE_TEAM_ID: 797U56LQ33
-        UI_GATE_CLASSES: "ResultsRefinementFocusUITests"  # space-separated NuvioTVUITests classes the pre-upload gate runs
+        UI_GATE_CLASSES: "ResultsRefinementFocusUITests LiveGuideUITests"  # space-separated NuvioTVUITests classes the pre-upload gate runs
       java: 17
       xcode: 27.0                          # AetherEngine requires Xcode 27 (Swift 6.4); Xcode 26 is best-effort upstream
     scripts:
@@ -124,6 +124,10 @@ workflows:
           # poster score badges and the "why this order" caption; folder vote floors first.
           git -C NuvioMobile apply --check "$PWD/scaffolding/rating-sorts.patch"
           git -C NuvioMobile apply "$PWD/scaffolding/rating-sorts.patch"
+          # People hub (Director / Actor chips, round tiles, Directors / Actors / Together) and the
+          # live sports guide (folders with layout "guide"), 2026-12-13.
+          git -C NuvioMobile apply --check "$PWD/scaffolding/people-hub-live-guide.patch"
+          git -C NuvioMobile apply "$PWD/scaffolding/people-hub-live-guide.patch"
           command -v cmake >/dev/null || brew install cmake
           java -version 2>&1 | head -1
           # quickjs-kt expects Xcode output in <cfg>-<sdk>/ (e.g. Debug-appletvos/). The CMake on these Macs
@@ -167,7 +171,7 @@ workflows:
           # The GCM rewrite for ITMS-90338 is hand-written crypto: prove it on the JVM before the long
           # tvOS compile. A wrong tag would silently break add-ons that use AES-GCM.
           cd NuvioMobile
-          ./gradlew --no-daemon :shared:jvmTest --tests '*AesGcm*' --tests '*ResultsRefinement*'
+          ./gradlew --no-daemon :shared:jvmTest --tests '*AesGcm*' --tests '*ResultsRefinement*' --tests '*PeopleHub*' --tests '*LiveGuide*'
       - &uigate
         name: On-screen remote test on a tvOS simulator (nothing uploads if a press lands wrong)
         script: |

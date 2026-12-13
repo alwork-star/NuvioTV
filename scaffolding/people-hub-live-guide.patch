@@ -1,0 +1,2659 @@
+diff --git a/composeApp/src/androidMain/kotlin/com/nuvio/app/features/collection/LiveGuideClock.android.kt b/composeApp/src/androidMain/kotlin/com/nuvio/app/features/collection/LiveGuideClock.android.kt
+new file mode 100644
+index 0000000..f14becd
+--- /dev/null
++++ b/composeApp/src/androidMain/kotlin/com/nuvio/app/features/collection/LiveGuideClock.android.kt
+@@ -0,0 +1,8 @@
++package com.nuvio.app.features.collection
++
++import java.text.DateFormat
++import java.util.Date
++
++/** Short clock time in the device's zone and 12/24-hour style, e.g. "9:30 PM". */
++internal actual fun formatGuideClockTime(epochMs: Long): String =
++    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(epochMs))
+diff --git a/composeApp/src/commonMain/composeResources/values/strings.xml b/composeApp/src/commonMain/composeResources/values/strings.xml
+index 066b215..9214eb6 100644
+--- a/composeApp/src/commonMain/composeResources/values/strings.xml
++++ b/composeApp/src/commonMain/composeResources/values/strings.xml
+@@ -2089,6 +2089,14 @@
+     <string name="person_detail_born">Born</string>
+     <string name="person_detail_place_of_birth">Place of birth</string>
+     <string name="person_detail_credits">Credits</string>
++    <string name="person_people_row">People</string>
++    <string name="person_people_director">Director</string>
++    <string name="person_people_actor">Actor</string>
++    <string name="live_guide_empty">No games in the next few hours.</string>
++    <string name="live_guide_error">Couldn't load the guide.</string>
++    <string name="live_guide_retry">Try again</string>
++    <string name="live_guide_live">LIVE</string>
++    <string name="live_guide_sources_title">Watch on</string>
+     <string name="person_detail_biography">Biography</string>
+     <string name="entity_browse_country">Country</string>
+     <string name="entity_browse_type">Type</string>
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/App.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/App.kt
+index a4d6381..dfb17e0 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/App.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/App.kt
+@@ -207,6 +207,7 @@ import com.nuvio.app.features.collection.CollectionRepository
+ import com.nuvio.app.features.collection.disposeCollectionEditorPage
+ import com.nuvio.app.features.collection.FolderDetailScreen
+ import com.nuvio.app.features.collection.FolderDetailRepository
++import com.nuvio.app.features.collection.LiveGuideScreen
+ import com.nuvio.app.features.streams.StreamAutoPlayPolicy
+ import com.nuvio.app.features.streams.BingeGroupCacheRepository
+ import com.nuvio.app.features.streams.StreamBehaviorHints
+@@ -280,6 +281,7 @@ private val navigationSavedStateConfiguration = SavedStateConfiguration {
+             subclass(CollectionEditorRoute::class, CollectionEditorRoute.serializer())
+             subclass(CollectionEditorPageRoute::class, CollectionEditorPageRoute.serializer())
+             subclass(FolderDetailRoute::class, FolderDetailRoute.serializer())
++            subclass(LiveGuideRoute::class, LiveGuideRoute.serializer())
+             subclass(StreamRoute::class, StreamRoute.serializer())
+             subclass(CatalogRoute::class, CatalogRoute.serializer())
+             subclass(PlayerRoute::class, PlayerRoute.serializer())
+@@ -2055,18 +2057,25 @@ private fun MainAppContent(
+                                         },
+                                         onCollectionsSettingsClick = { navController.navigate(CollectionsRoute(collectionsTitle)) },
+                                         onFolderClick = { collectionId, folderId ->
+-                                            val folderTitle = CollectionRepository.collections.value
++                                            val folder = CollectionRepository.collections.value
+                                                 .firstOrNull { it.id == collectionId }
+                                                 ?.folders
+                                                 ?.firstOrNull { it.id == folderId }
+-                                                ?.title
+-                                                .orEmpty()
++                                            val folderTitle = folder?.title.orEmpty().ifBlank { collectionsTitle }
+                                             navController.navigate(
+-                                                FolderDetailRoute(
+-                                                    collectionId = collectionId,
+-                                                    folderId = folderId,
+-                                                    title = folderTitle.ifBlank { collectionsTitle },
+-                                                )
++                                                if (folder?.isGuide == true) {
++                                                    LiveGuideRoute(
++                                                        collectionId = collectionId,
++                                                        folderId = folderId,
++                                                        title = folderTitle,
++                                                    )
++                                                } else {
++                                                    FolderDetailRoute(
++                                                        collectionId = collectionId,
++                                                        folderId = folderId,
++                                                        title = folderTitle,
++                                                    )
++                                                }
+                                             )
+                                         },
+                                         requestedSettingsPageName = requestedSettingsPageName,
+@@ -3281,6 +3290,18 @@ private fun MainAppContent(
+                         },
+                     )
+                 }
++                entry<LiveGuideRoute> { route ->
++                    val onBack = rememberGuardedPopBackStack(navController, route)
++                    LiveGuideScreen(
++                        collectionId = route.collectionId,
++                        folderId = route.folderId,
++                        title = route.title,
++                        onBack = onBack,
++                        onPreviewClick = { meta ->
++                            navController.navigate(DetailRoute(type = meta.type, id = meta.id, title = meta.name))
++                        },
++                    )
++                }
+                 entry<FolderDetailRoute> { route ->
+                     val onBack = rememberGuardedPopBackStack(navController, route)
+                     LaunchedEffect(route.collectionId, route.folderId) {
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/collection/LiveGuideScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/collection/LiveGuideScreen.kt
+new file mode 100644
+index 0000000..bbca298
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/collection/LiveGuideScreen.kt
+@@ -0,0 +1,515 @@
++package com.nuvio.app.features.collection
++
++import androidx.compose.foundation.ExperimentalFoundationApi
++import androidx.compose.foundation.ScrollState
++import androidx.compose.foundation.background
++import androidx.compose.foundation.combinedClickable
++import androidx.compose.foundation.horizontalScroll
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.fillMaxHeight
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.offset
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.statusBars
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.layout.windowInsetsPadding
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.PlayArrow
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.material3.rememberModalBottomSheetState
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.runtime.snapshotFlow
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.max
++import androidx.compose.ui.unit.min
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.compose.LocalLifecycleOwner
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import androidx.lifecycle.repeatOnLifecycle
++import com.nuvio.app.core.ui.NuvioBottomSheetActionRow
++import com.nuvio.app.core.ui.NuvioBottomSheetDivider
++import com.nuvio.app.core.ui.NuvioLoadingIndicator
++import com.nuvio.app.core.ui.NuvioModalBottomSheet
++import com.nuvio.app.core.ui.NuvioScreenHeader
++import com.nuvio.app.core.ui.dismissNuvioBottomSheet
++import com.nuvio.app.core.ui.nuvio
++import com.nuvio.app.core.ui.nuvioSafeBottomPadding
++import com.nuvio.app.features.home.MetaPreview
++import com.nuvio.app.navigation.LocalUseNativeNavigation
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withTimeoutOrNull
++import nuvio.composeapp.generated.resources.Res
++import nuvio.composeapp.generated.resources.collections_folder_not_found
++import nuvio.composeapp.generated.resources.live_guide_empty
++import nuvio.composeapp.generated.resources.live_guide_error
++import nuvio.composeapp.generated.resources.live_guide_live
++import nuvio.composeapp.generated.resources.live_guide_retry
++import nuvio.composeapp.generated.resources.live_guide_sources_title
++import org.jetbrains.compose.resources.stringResource
++
++// ---- Guide layout: every size the grid is drawn with lives here. ----
++/** Horizontal scale of the grid: 30 minutes = 120 dp. */
++private val GuideDpPerMinute = 4.dp
++/** Height of one lane; a sport's row is lanes x this. */
++private val GuideLaneHeight = 56.dp
++/** Width of the sticky sport-label column. */
++private val GuideLabelColumnWidth = 96.dp
++/** Height of the sticky time header. */
++private val GuideTimeHeaderHeight = 32.dp
++/** Shortest block drawn, so a game ending soon (or a sliver past its end) stays tappable. */
++private val GuideMinBlockWidth = 64.dp
++/** Gap around each block inside its lane. */
++private val GuideBlockInset = 2.dp
++private val GuideBlockCorner = 8.dp
++private val GuideNowLineWidth = 2.dp
++/** How far the native navigation bar reaches below the status bar (same as CatalogScreen). */
++private val GuideNativeNavBarHeight = 44.dp
++/** On open, "now" sits this many minutes from the left edge of the grid. */
++private const val GuideNowLeadMinutes = 15
++/** Reload cadence while the guide is on screen; the now-line moves with each reload. */
++private const val GuideRefreshIntervalMs = 60_000L
++/** Live accent: blocks, badge and the now-line. */
++private val GuideLiveRed = Color(0xFFE53935)
++private const val GuideLiveBlockAlpha = 0.18f
++private const val MinuteMs = 60_000L
++
++/** Short local clock time ("9:30 PM" / "21:30"), in the device's zone and hour style. */
++internal expect fun formatGuideClockTime(epochMs: Long): String
++
++private sealed interface LiveGuideUiState {
++    data object Loading : LiveGuideUiState
++    data object Error : LiveGuideUiState
++    data class Ready(val model: LiveGuideModel) : LiveGuideUiState
++}
++
++/**
++ * The live sports guide (owner 2026-12-13): a collection folder with layout "guide" opens this
++ * classic cable-TV grid instead of the tabbed folder detail. One row per sport (lanes for
++ * overlapping games), a sticky sport column and time header sharing one horizontal scroll, and a
++ * red now-line. Data comes from [LiveGuideRepository]; it reloads each time the screen comes back
++ * and every minute while shown. Tapping a game opens its first listing like a poster tap; a game
++ * listed by several sources offers the others on long-press.
++ */
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun LiveGuideScreen(
++    collectionId: String,
++    folderId: String,
++    title: String,
++    onBack: () -> Unit,
++    onPreviewClick: (MetaPreview) -> Unit,
++) {
++    val collections by CollectionRepository.collections.collectAsStateWithLifecycle()
++    val folder = remember(collections, collectionId, folderId) {
++        collections.firstOrNull { it.id == collectionId }?.folders?.firstOrNull { it.id == folderId }
++    }
++    val useNativeNavigation = LocalUseNativeNavigation.current
++    val lifecycleOwner = LocalLifecycleOwner.current
++    var uiState by remember { mutableStateOf<LiveGuideUiState>(LiveGuideUiState.Loading) }
++    var reloadToken by remember { mutableStateOf(0) }
++    var sourcesFor by remember { mutableStateOf<LiveGuideEvent?>(null) }
++
++    // Reload every time the screen is (re)started, then once a minute while it stays visible.
++    LaunchedEffect(folder, reloadToken, lifecycleOwner) {
++        val target = folder ?: return@LaunchedEffect
++        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
++            while (true) {
++                uiState = try {
++                    LiveGuideUiState.Ready(LiveGuideRepository.load(target))
++                } catch (cancel: CancellationException) {
++                    throw cancel
++                } catch (_: Throwable) {
++                    // Keep a guide already on screen; only show the error when there is nothing.
++                    uiState as? LiveGuideUiState.Ready ?: LiveGuideUiState.Error
++                }
++                delay(GuideRefreshIntervalMs)
++            }
++        }
++    }
++
++    Column(
++        modifier = Modifier
++            .fillMaxSize()
++            .background(MaterialTheme.nuvio.colors.background),
++    ) {
++        if (useNativeNavigation) {
++            // The native bar shows the title and back; leave room for it (CatalogScreen does the same).
++            Spacer(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .windowInsetsPadding(WindowInsets.statusBars)
++                    .height(GuideNativeNavBarHeight),
++            )
++        } else {
++            NuvioScreenHeader(
++                title = folder?.title?.takeIf { it.isNotBlank() } ?: title,
++                modifier = Modifier.padding(horizontal = MaterialTheme.nuvio.spacing.screenHorizontal),
++                onBack = onBack,
++            )
++        }
++
++        val state = uiState
++        when {
++            folder == null && collections.isNotEmpty() -> GuideMessage(stringResource(Res.string.collections_folder_not_found))
++            state is LiveGuideUiState.Ready && state.model.isEmpty -> GuideMessage(stringResource(Res.string.live_guide_empty))
++            state is LiveGuideUiState.Ready -> LiveGuideGrid(
++                model = state.model,
++                modifier = Modifier.weight(1f),
++                onEventClick = { onPreviewClick(it.preview) },
++                onEventLongClick = { event -> if (event.listings.size > 1) sourcesFor = event },
++            )
++            state is LiveGuideUiState.Error -> GuideMessage(
++                text = stringResource(Res.string.live_guide_error),
++                actionLabel = stringResource(Res.string.live_guide_retry),
++                onAction = {
++                    uiState = LiveGuideUiState.Loading
++                    reloadToken++
++                },
++            )
++            else -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
++                NuvioLoadingIndicator()
++            }
++        }
++    }
++
++    sourcesFor?.let { event ->
++        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
++        val scope = rememberCoroutineScope()
++        val dismiss: () -> Unit = { scope.launch { dismissNuvioBottomSheet(sheetState) { sourcesFor = null } } }
++        NuvioModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
++            Column(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .padding(bottom = nuvioSafeBottomPadding(16.dp)),
++            ) {
++                Text(
++                    text = event.title,
++                    style = MaterialTheme.typography.titleMedium,
++                    color = MaterialTheme.nuvio.colors.textPrimary,
++                    maxLines = 2,
++                    overflow = TextOverflow.Ellipsis,
++                    modifier = Modifier.padding(horizontal = MaterialTheme.nuvio.spacing.screenHorizontal),
++                )
++                Text(
++                    text = stringResource(Res.string.live_guide_sources_title),
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.nuvio.colors.textSecondary,
++                    modifier = Modifier.padding(
++                        start = MaterialTheme.nuvio.spacing.screenHorizontal,
++                        end = MaterialTheme.nuvio.spacing.screenHorizontal,
++                        top = 4.dp,
++                        bottom = 8.dp,
++                    ),
++                )
++                event.listings.forEachIndexed { index, listing ->
++                    if (index > 0) NuvioBottomSheetDivider()
++                    NuvioBottomSheetActionRow(
++                        icon = Icons.Rounded.PlayArrow,
++                        title = listing.sourceLabel,
++                        onClick = {
++                            scope.launch {
++                                dismissNuvioBottomSheet(sheetState) { sourcesFor = null }
++                                onPreviewClick(listing.preview)
++                            }
++                        },
++                    )
++                }
++            }
++        }
++    }
++}
++
++@Composable
++private fun GuideMessage(
++    text: String,
++    actionLabel: String? = null,
++    onAction: (() -> Unit)? = null,
++) {
++    Column(
++        modifier = Modifier
++            .fillMaxSize()
++            .padding(horizontal = 32.dp),
++        verticalArrangement = Arrangement.Center,
++        horizontalAlignment = Alignment.CenterHorizontally,
++    ) {
++        Text(
++            text = text,
++            style = MaterialTheme.typography.bodyLarge,
++            color = MaterialTheme.nuvio.colors.textSecondary,
++            textAlign = TextAlign.Center,
++        )
++        if (actionLabel != null && onAction != null) {
++            TextButton(onClick = onAction) { Text(actionLabel) }
++        }
++    }
++}
++
++@Composable
++private fun LiveGuideGrid(
++    model: LiveGuideModel,
++    modifier: Modifier,
++    onEventClick: (LiveGuideEvent) -> Unit,
++    onEventLongClick: (LiveGuideEvent) -> Unit,
++) {
++    val horizontal = rememberScrollState()
++    val vertical = rememberScrollState()
++    val density = LocalDensity.current
++    val gridWidth = GuideDpPerMinute * minutesBetween(model.windowStartEpochMs, model.windowEndEpochMs)
++    val nowX = GuideDpPerMinute * minutesBetween(model.windowStartEpochMs, model.nowEpochMs)
++
++    // First guide shown: bring "now" near the left edge. Later reloads keep the user's position.
++    LaunchedEffect(Unit) {
++        val targetPx = with(density) {
++            (GuideDpPerMinute * (minutesBetween(model.windowStartEpochMs, model.nowEpochMs) - GuideNowLeadMinutes))
++                .toPx().toInt()
++        }
++        if (targetPx <= 0) return@LaunchedEffect
++        withTimeoutOrNull(1_000L) { snapshotFlow { horizontal.maxValue }.first { it > 0 } }
++        horizontal.scrollTo(targetPx.coerceAtMost(horizontal.maxValue))
++    }
++
++    Column(modifier = modifier.fillMaxWidth()) {
++        GuideTimeHeader(model = model, horizontal = horizontal, gridWidth = gridWidth, nowX = nowX)
++        Column(
++            modifier = Modifier
++                .weight(1f)
++                .fillMaxWidth()
++                .verticalScroll(vertical),
++        ) {
++            model.rows.forEach { row ->
++                GuideSportRow(
++                    row = row,
++                    model = model,
++                    horizontal = horizontal,
++                    gridWidth = gridWidth,
++                    nowX = nowX,
++                    onEventClick = onEventClick,
++                    onEventLongClick = onEventLongClick,
++                )
++            }
++            Spacer(modifier = Modifier.height(nuvioSafeBottomPadding(16.dp)))
++        }
++    }
++}
++
++@Composable
++private fun GuideTimeHeader(
++    model: LiveGuideModel,
++    horizontal: ScrollState,
++    gridWidth: Dp,
++    nowX: Dp,
++) {
++    val colors = MaterialTheme.nuvio.colors
++    val slotWidth = GuideDpPerMinute * model.slotMinutes
++    Row(
++        modifier = Modifier
++            .fillMaxWidth()
++            .height(GuideTimeHeaderHeight)
++            .background(colors.surface),
++    ) {
++        Spacer(modifier = Modifier.width(GuideLabelColumnWidth).fillMaxHeight())
++        Box(
++            modifier = Modifier
++                .weight(1f)
++                .fillMaxHeight()
++                .horizontalScroll(horizontal),
++        ) {
++            Box(modifier = Modifier.width(gridWidth).fillMaxHeight()) {
++                model.slotStartsEpochMs.forEach { slotStart ->
++                    val x = GuideDpPerMinute * minutesBetween(model.windowStartEpochMs, slotStart)
++                    Text(
++                        text = formatGuideClockTime(slotStart),
++                        style = MaterialTheme.typography.labelMedium,
++                        color = colors.textSecondary,
++                        maxLines = 1,
++                        modifier = Modifier
++                            .offset(x = x)
++                            .width(slotWidth)
++                            .align(Alignment.CenterStart)
++                            .padding(start = 6.dp),
++                    )
++                }
++                GuideNowLine(nowX)
++            }
++        }
++    }
++}
++
++@Composable
++private fun GuideSportRow(
++    row: LiveGuideRow,
++    model: LiveGuideModel,
++    horizontal: ScrollState,
++    gridWidth: Dp,
++    nowX: Dp,
++    onEventClick: (LiveGuideEvent) -> Unit,
++    onEventLongClick: (LiveGuideEvent) -> Unit,
++) {
++    val colors = MaterialTheme.nuvio.colors
++    val rowHeight = GuideLaneHeight * row.lanes.size.coerceAtLeast(1)
++    Row(modifier = Modifier.fillMaxWidth().height(rowHeight)) {
++        Box(
++            modifier = Modifier
++                .width(GuideLabelColumnWidth)
++                .fillMaxHeight()
++                .background(colors.surface)
++                .padding(horizontal = 10.dp),
++            contentAlignment = Alignment.CenterStart,
++        ) {
++            Text(
++                text = row.label,
++                style = MaterialTheme.typography.labelLarge,
++                fontWeight = FontWeight.SemiBold,
++                color = colors.textPrimary,
++                maxLines = 2,
++                overflow = TextOverflow.Ellipsis,
++            )
++        }
++        Box(
++            modifier = Modifier
++                .weight(1f)
++                .fillMaxHeight()
++                .horizontalScroll(horizontal),
++        ) {
++            Box(modifier = Modifier.width(gridWidth).fillMaxHeight()) {
++                row.lanes.forEachIndexed { laneIndex, lane ->
++                    lane.forEach { event ->
++                        GuideEventBlock(
++                            event = event,
++                            model = model,
++                            gridWidth = gridWidth,
++                            y = GuideLaneHeight * laneIndex,
++                            onClick = { onEventClick(event) },
++                            onLongClick = { onEventLongClick(event) },
++                        )
++                    }
++                }
++                GuideNowLine(nowX)
++            }
++            // Row separator.
++            Box(
++                modifier = Modifier
++                    .width(gridWidth)
++                    .height(1.dp)
++                    .align(Alignment.BottomStart)
++                    .background(colors.borderSubtle),
++            )
++        }
++    }
++}
++
++@OptIn(ExperimentalFoundationApi::class)
++@Composable
++private fun GuideEventBlock(
++    event: LiveGuideEvent,
++    model: LiveGuideModel,
++    gridWidth: Dp,
++    y: Dp,
++    onClick: () -> Unit,
++    onLongClick: () -> Unit,
++) {
++    val colors = MaterialTheme.nuvio.colors
++    val visibleStart = maxOf(event.startEpochMs, model.windowStartEpochMs)
++    val visibleEnd = minOf(event.endEpochMs, model.windowEndEpochMs)
++    val x = GuideDpPerMinute * minutesBetween(model.windowStartEpochMs, visibleStart)
++    val naturalWidth = GuideDpPerMinute * minutesBetween(visibleStart, visibleEnd)
++    // Short blocks grow to the minimum, but never past the grid's right edge.
++    val width = min(max(naturalWidth, GuideMinBlockWidth), max(gridWidth - x, 0.dp))
++    val shape = RoundedCornerShape(GuideBlockCorner)
++    Row(
++        modifier = Modifier
++            .offset(x = x, y = y)
++            .width(width)
++            .height(GuideLaneHeight)
++            .padding(GuideBlockInset)
++            .clip(shape)
++            .background(if (event.isLive) GuideLiveRed.copy(alpha = GuideLiveBlockAlpha) else colors.surfaceCard)
++            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
++    ) {
++        if (event.isLive) {
++            Box(modifier = Modifier.width(3.dp).fillMaxHeight().background(GuideLiveRed))
++        }
++        Column(
++            modifier = Modifier
++                .weight(1f)
++                .fillMaxHeight()
++                .padding(horizontal = 8.dp, vertical = 4.dp),
++            verticalArrangement = Arrangement.Center,
++        ) {
++            Text(
++                text = event.title,
++                style = MaterialTheme.typography.labelLarge,
++                color = colors.textPrimary,
++                maxLines = 1,
++                overflow = TextOverflow.Ellipsis,
++            )
++            if (event.isLive) {
++                Text(
++                    text = stringResource(Res.string.live_guide_live),
++                    style = MaterialTheme.typography.labelSmall,
++                    fontWeight = FontWeight.Bold,
++                    color = Color.White,
++                    maxLines = 1,
++                    modifier = Modifier
++                        .padding(top = 2.dp)
++                        .clip(RoundedCornerShape(4.dp))
++                        .background(GuideLiveRed)
++                        .padding(horizontal = 5.dp, vertical = 1.dp),
++                )
++            } else {
++                Text(
++                    text = formatGuideClockTime(event.startEpochMs),
++                    style = MaterialTheme.typography.labelSmall,
++                    color = colors.textSecondary,
++                    maxLines = 1,
++                )
++            }
++        }
++    }
++}
++
++@Composable
++private fun GuideNowLine(nowX: Dp) {
++    if (nowX < 0.dp) return
++    Box(
++        modifier = Modifier
++            .offset(x = nowX - GuideNowLineWidth / 2)
++            .width(GuideNowLineWidth)
++            .fillMaxHeight()
++            .background(GuideLiveRed),
++    )
++}
++
++private fun minutesBetween(fromEpochMs: Long, toEpochMs: Long): Float =
++    (toEpochMs - fromEpochMs).toFloat() / MinuteMs
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/details/PersonDetailScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/details/PersonDetailScreen.kt
+index 87da802..4fd8ba1 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/details/PersonDetailScreen.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/details/PersonDetailScreen.kt
+@@ -537,6 +537,8 @@ private fun PersonIdentitySidebar(
+             }
+         }
+ 
++        PersonPeopleChips(person)
++
+         person.biography?.takeIf { it.isNotBlank() }?.let { biography ->
+             Box(
+                 modifier = Modifier
+@@ -718,6 +720,9 @@ private fun HeroSection(
+             }
+         }
+ 
++        Spacer(modifier = Modifier.height(12.dp))
++        PersonPeopleChips(person)
++
+         // Biography
+         person.biography?.let { bio ->
+             Spacer(modifier = Modifier.height(12.dp))
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/details/PersonPeopleChips.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/details/PersonPeopleChips.kt
+new file mode 100644
+index 0000000..c855f50
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/details/PersonPeopleChips.kt
+@@ -0,0 +1,72 @@
++package com.nuvio.app.features.details
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Row
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.Add
++import androidx.compose.material.icons.rounded.Check
++import androidx.compose.material3.FilterChip
++import androidx.compose.material3.FilterChipDefaults
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.unit.dp
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import com.nuvio.app.features.collection.CollectionRepository
++import com.nuvio.app.features.collection.PeopleHub
++import com.nuvio.app.features.collection.PeopleHubStore
++import com.nuvio.app.features.collection.PersonPick
++import com.nuvio.app.features.collection.PersonRole
++import nuvio.composeapp.generated.resources.Res
++import nuvio.composeapp.generated.resources.person_people_actor
++import nuvio.composeapp.generated.resources.person_people_director
++import nuvio.composeapp.generated.resources.person_people_row
++import org.jetbrains.compose.resources.stringResource
++
++/**
++ * People hub (owner 2026-12-13): "People" + Director / Actor toggle chips on the person page. A
++ * selected chip means the person is in the People row in that role; tapping toggles it. Same
++ * shared rules and storage as the TV (`PeopleHubStore`), so the row syncs to every device.
++ */
++@Composable
++internal fun PersonPeopleChips(person: PersonDetail, modifier: Modifier = Modifier) {
++    val collections by CollectionRepository.collections.collectAsStateWithLifecycle()
++    Row(
++        modifier = modifier,
++        horizontalArrangement = Arrangement.spacedBy(8.dp),
++        verticalAlignment = Alignment.CenterVertically,
++    ) {
++        Text(
++            text = stringResource(Res.string.person_people_row),
++            style = MaterialTheme.typography.labelLarge,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++        listOf(
++            PersonRole.DIRECTOR to stringResource(Res.string.person_people_director),
++            PersonRole.ACTOR to stringResource(Res.string.person_people_actor),
++        ).forEach { (role, label) ->
++            val held = remember(collections, person.tmdbId, role) {
++                PeopleHub.hasRole(collections, person.tmdbId, role)
++            }
++            FilterChip(
++                selected = held,
++                onClick = {
++                    PeopleHubStore.toggle(PersonPick(person.tmdbId, person.name, person.profilePhoto), role)
++                },
++                label = { Text(label) },
++                leadingIcon = {
++                    Icon(if (held) Icons.Rounded.Check else Icons.Rounded.Add, contentDescription = null)
++                },
++                colors = FilterChipDefaults.filterChipColors(
++                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
++                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
++                ),
++            )
++        }
++    }
++}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/navigation/Routes.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/navigation/Routes.kt
+index df09806..30871ed 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/navigation/Routes.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/navigation/Routes.kt
+@@ -126,6 +126,14 @@ data class FolderDetailRoute(
+     override val title: String = "",
+ ) : AppRoute
+ 
++/** A collection folder with layout "guide": the live sports grid instead of the tabbed folder. */
++@Serializable
++data class LiveGuideRoute(
++    val collectionId: String,
++    val folderId: String,
++    override val title: String = "",
++) : AppRoute
++
+ @Serializable
+ data class StreamRoute(
+     val launchId: Long,
+diff --git a/composeApp/src/iosMain/kotlin/com/nuvio/app/features/collection/LiveGuideClock.ios.kt b/composeApp/src/iosMain/kotlin/com/nuvio/app/features/collection/LiveGuideClock.ios.kt
+new file mode 100644
+index 0000000..f1d304b
+--- /dev/null
++++ b/composeApp/src/iosMain/kotlin/com/nuvio/app/features/collection/LiveGuideClock.ios.kt
+@@ -0,0 +1,16 @@
++package com.nuvio.app.features.collection
++
++import platform.Foundation.NSDate
++import platform.Foundation.NSDateFormatter
++import platform.Foundation.NSDateFormatterNoStyle
++import platform.Foundation.NSDateFormatterShortStyle
++import platform.Foundation.dateWithTimeIntervalSince1970
++
++/** Short clock time in the device's zone and 12/24-hour style, e.g. "9:30 PM". */
++internal actual fun formatGuideClockTime(epochMs: Long): String {
++    val formatter = NSDateFormatter().apply {
++        dateStyle = NSDateFormatterNoStyle
++        timeStyle = NSDateFormatterShortStyle
++    }
++    return formatter.stringFromDate(NSDate.dateWithTimeIntervalSince1970(epochMs / 1000.0))
++}
+diff --git a/iosApp/NuvioTV/Screens/CollectionsUI.swift b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+index 4a16ade..c5d1466 100644
+--- a/iosApp/NuvioTV/Screens/CollectionsUI.swift
++++ b/iosApp/NuvioTV/Screens/CollectionsUI.swift
+@@ -30,12 +30,16 @@ struct FolderRoute: Hashable {
+     /// drawn on this page (round three, reporter: "if we keep the background image inside, it
+     /// makes the text unreadable depending on the image") — it belongs to the Home hero.
+     let titleLogoUrl: String?
++    /// Live sports guide folder (layout "guide"): opens `LiveGuideView` instead of the grid.
++    /// Display-only like the title; identity stays collectionId + folderId.
++    let isGuide: Bool
+ 
+     init(collectionId: String, folder: CollectionFolder) {
+         self.collectionId = collectionId
+         self.folderId = folder.id
+         self.folderTitle = folder.title
+         self.titleLogoUrl = folder.titleLogoUrl.nonBlankTrimmed
++        self.isGuide = folder.isGuide
+     }
+ 
+     static func == (lhs: FolderRoute, rhs: FolderRoute) -> Bool {
+@@ -50,6 +54,8 @@ struct FolderRoute: Hashable {
+ 
+ /// One collection as a horizontal row of focusable folder tiles (Home).
+ struct CollectionRowView: View {
++    /// The People row's trailing hub tile, in the row's focus binding (never a folder id).
++    static let peopleHubTileId = "__people_hub__"
+     let collection: NuvioCollection
+     /// BUG-38 round three: the focused folder (nil when nothing in this row holds focus), so
+     /// Home can hand the folder's configured backdrop + title logo to the pinned hero exactly
+@@ -341,6 +347,23 @@ struct CollectionRowView: View {
+                         // FEAT-76: Default / Rows / Grid for this folder, held on the tile.
+                         .modifier(FolderLayoutHoldMenu(collectionId: collection.id, folderId: folder.id))
+                     }
++                    // People hub (owner 2026-12-13): the People row ends with a tile that opens the
++                    // Directors / Actors / Together page. Trailing, so the row's first tile, focus
++                    // restoration (BUG-109 ids) and the folder hand-off to the hero are unchanged.
++                    if PeopleHub.shared.isPeopleCollection(collection: collection) {
++                        NavigationLink(value: PeopleHubRoute(collectionId: collection.id)) {
++                            PeopleHubTile(title: String(localized: "All People"),
++                                          stillFocused: focusedFolderId == Self.peopleHubTileId)
++                                .padding(.top, cardTopReach)
++                                .padding(.bottom, cardBottomReach)
++                                .frame(minHeight: cardLinkFrameFloor > 0 ? cardLinkFrameFloor : nil,
++                                       alignment: .top)
++                        }
++                        .cardFocusButtonStyle(lift: FolderTile.buttonLift)
++                        .posterButtonShape()
++                        .focused($focusedFolderId, equals: Self.peopleHubTileId)
++                        .id(Self.peopleHubTileId)
++                    }
+                 }
+                 // Wave 4 item 2: floor the stack's height independent of scroll position — see
+                 // `shelfMinHeight`'s own comment for the collapse/regrow mechanism this fixes and
+@@ -697,6 +720,17 @@ struct FolderTile: View {
+ 
+     private var tileHeight: CGFloat { FolderTile.artworkHeight(for: folder, style: style) }
+ 
++    /// People hub headshots (owner 2026-12-13): `tileShape` "circle" is a square tile (the shared
++    /// model maps it to `PosterShape.square`) whose corner radius is half its side, so the clip,
++    /// depth rail, ring and lift all trace a circle with the square's geometry unchanged.
++    private var tileCornerRadius: CGFloat {
++        FolderTile.isCircle(folder) ? min(tileWidth, tileHeight) / 2 : style.cornerRadius
++    }
++
++    static func isCircle(_ folder: CollectionFolder) -> Bool {
++        folder.tileShape.lowercased() == "circle"
++    }
++
+     /// A folder tile's ARTWORK height, without instantiating the tile — the pinned row needs it up
+     /// front to size its title's slide clamp (Wave 4 item 6; see `PinnedRowTitle.maxSlide`).
+     ///
+@@ -867,7 +901,7 @@ struct FolderTile: View {
+                 }
+             }
+             .frame(width: tileWidth, height: tileHeight)
+-            .clipShape(RoundedRectangle(cornerRadius: style.cornerRadius))
++            .clipShape(RoundedRectangle(cornerRadius: tileCornerRadius))
+             // BUG-105 (u/mrStevenx3, 2026-09-10: "depth effect does not apply to images in
+             // collections"): this tile never carried the card-depth rail every PosterCard /
+             // LandscapeCard / SagaCard wears. Attached BEFORE the ring-band `.scaleEffect` below so
+@@ -893,7 +927,7 @@ struct FolderTile: View {
+             // picture. Photo/GIF-covered tiles are unaffected (`artworkPresent` true → the level the
+             // user picked, unclamped).
+             .nuvioCardDepth(
+-                RoundedRectangle(cornerRadius: style.cornerRadius),
++                RoundedRectangle(cornerRadius: tileCornerRadius),
+                 surface: .posters,
+                 artworkPresent: hasArtworkCover,
+                 railTint: depthRailTintResolved
+@@ -920,7 +954,7 @@ struct FolderTile: View {
+                 if let ring = PlainLabelRing.resolve(accentFocusRing: accentFocusRing,
+                                                      noZoomOnFocus: noZoomOnFocus,
+                                                      focused: stillFocused) {
+-                    RoundedRectangle(cornerRadius: style.cornerRadius)
++                    RoundedRectangle(cornerRadius: tileCornerRadius)
+                         .strokeBorder(posterTint ?? ring.color, lineWidth: ringWidth)
+                 }
+             }
+@@ -951,7 +985,7 @@ struct FolderTile: View {
+                 mode: artworkLift,
+                 isFocused: stillFocused,
+                 artworkHeight: tileHeight,
+-                cornerRadius: style.cornerRadius
++                cornerRadius: tileCornerRadius
+             ))
+             // BUG-108 probe (test56): the tile's LAYOUT box, outside the lift. `.scaleEffect` is
+             // render-only, so this rect must NOT move when the tile lifts — that is the negative
+diff --git a/iosApp/NuvioTV/Screens/HomeView.swift b/iosApp/NuvioTV/Screens/HomeView.swift
+index f61b193..6243a0b 100644
+--- a/iosApp/NuvioTV/Screens/HomeView.swift
++++ b/iosApp/NuvioTV/Screens/HomeView.swift
+@@ -1340,7 +1340,14 @@ struct HomeView: View {
+                 EntityBrowseView(route: route)
+             }
+             .navigationDestination(for: FolderRoute.self) { route in
+-                FolderDetailView(route: route)
++                if route.isGuide {
++                    LiveGuideView(route: route)
++                } else {
++                    FolderDetailView(route: route)
++                }
++            }
++            .navigationDestination(for: PeopleHubRoute.self) { route in
++                PeopleHubView(route: route)
+             }
+             .fullScreenCover(item: $resume, onDismiss: {
+                 guard let pick = homePostPlayPending else { return }
+diff --git a/iosApp/NuvioTV/Screens/LiveGuideView.swift b/iosApp/NuvioTV/Screens/LiveGuideView.swift
+new file mode 100644
+index 0000000..e5eceb1
+--- /dev/null
++++ b/iosApp/NuvioTV/Screens/LiveGuideView.swift
+@@ -0,0 +1,295 @@
++import SwiftUI
++import SharedCore
++
++/// The live sports guide (owner 2026-12-13, "classic TV grid"): a folder with layout "guide" opens
++/// here instead of `FolderDetailView`. One row per sport (overlapping games on extra lanes), times
++/// across, a red line at now; selecting a game opens its detail page like any title. Data and
++/// rules are shared (`LiveGuide` / `LiveGuideBridge`); this view only lays the model out.
++@MainActor
++final class LiveGuideViewModel: ObservableObject {
++    @Published private(set) var model: LiveGuideModel?
++    @Published private(set) var loading = false
++    @Published private(set) var folder: CollectionFolder?
++
++    private let route: FolderRoute
++    private var watcher: FlowWatcher?
++    private var timer: Timer?
++
++    init(route: FolderRoute) { self.route = route }
++
++    func start() {
++        guard watcher == nil else { return }
++        watcher = FlowWatcherKt.watch(CollectionRepository.shared.collections) { [weak self] emitted in
++            guard let self, let all = emitted as? [NuvioCollection] else { return }
++            DispatchQueue.main.async {
++                let found = all.first { $0.id == self.route.collectionId }?
++                    .folders.first { $0.id == self.route.folderId }
++                let changed = found != self.folder
++                self.folder = found
++                if changed || self.model == nil { self.reload() }
++            }
++        }
++        // The now line and live flags move: rebuild every minute while the guide is open.
++        timer = Timer.scheduledTimer(withTimeInterval: LiveGuideLayout.refreshSeconds, repeats: true) { [weak self] _ in
++            Task { @MainActor in self?.reload() }
++        }
++    }
++
++    func stop() {
++        watcher?.cancel(); watcher = nil
++        timer?.invalidate(); timer = nil
++    }
++
++    func reload() {
++        guard let folder else { return }
++        if model == nil { loading = true }
++        LiveGuideBridge.shared.load(folder: folder) { [weak self] result, _ in
++            DispatchQueue.main.async {
++                guard let self else { return }
++                if let result { self.model = result }
++                self.loading = false
++            }
++        }
++    }
++}
++
++/// Grid geometry (points). Layout only; timings and lanes come from the synced `LiveGuideTuning`.
++enum LiveGuideLayout {
++    static let pointsPerMinute: CGFloat = 10
++    static let laneHeight: CGFloat = 96
++    static let laneGap: CGFloat = 10
++    static let rowGap: CGFloat = 22
++    static let labelColumnWidth: CGFloat = 280
++    static let headerHeight: CGFloat = 56
++    static let minBlockWidth: CGFloat = 220
++    static let blockGap: CGFloat = 8
++    static let nowLineWidth: CGFloat = 4
++    static let refreshSeconds: TimeInterval = 60
++}
++
++struct LiveGuideView: View {
++    let route: FolderRoute
++    @StateObject private var model: LiveGuideViewModel
++    @FocusState private var focusedKey: String?
++    @State private var didInitialFocus = false
++
++    init(route: FolderRoute) {
++        self.route = route
++        _model = StateObject(wrappedValue: LiveGuideViewModel(route: route))
++    }
++
++    var body: some View {
++        ZStack {
++            Theme.Palette.background.ignoresSafeArea()
++            VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
++                header
++                content
++            }
++            .padding(.horizontal, Theme.Spacing.screen)
++            .padding(.top, Theme.Spacing.xl)
++        }
++        .onAppear { model.start() }
++        .onDisappear { model.stop() }
++    }
++
++    private var header: some View {
++        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.md) {
++            Text(model.folder?.title ?? route.folderTitle)
++                .font(Theme.Font.screenTitle)
++                .foregroundStyle(Theme.Palette.textPrimary)
++            Text(Date(), format: .dateTime.weekday(.wide).month(.abbreviated).day())
++                .font(Theme.Font.meta)
++                .foregroundStyle(Theme.Palette.textSecondary)
++            Spacer(minLength: 0)
++        }
++    }
++
++    @ViewBuilder
++    private var content: some View {
++        if let guide = model.model, !guide.isEmpty {
++            grid(guide)
++        } else if model.loading || model.model == nil {
++            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
++        } else {
++            Text(String(localized: "No games in the next few hours."))
++                .font(Theme.Font.body)
++                .foregroundStyle(Theme.Palette.textSecondary)
++                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
++                .padding(.top, Theme.Spacing.xl)
++        }
++    }
++
++    // MARK: Grid
++
++    private func x(_ epochMs: Int64, _ guide: LiveGuideModel) -> CGFloat {
++        CGFloat(epochMs - guide.windowStartEpochMs) / 60_000 * LiveGuideLayout.pointsPerMinute
++    }
++
++    private func rowHeight(_ row: LiveGuideRow) -> CGFloat {
++        let lanes = CGFloat(max(row.lanes.count, 1))
++        return lanes * LiveGuideLayout.laneHeight + (lanes - 1) * LiveGuideLayout.laneGap
++    }
++
++    private func grid(_ guide: LiveGuideModel) -> some View {
++        let totalWidth = x(guide.windowEndEpochMs, guide)
++        let slotWidth = CGFloat(guide.slotMinutes) * LiveGuideLayout.pointsPerMinute
++        let slots = guide.slotStartsEpochMs.map { $0.int64Value }
++        let nowSlot = slots.last { $0 <= guide.nowEpochMs } ?? slots.first ?? 0
++        return ScrollView(.vertical) {
++            HStack(alignment: .top, spacing: 0) {
++                // Sport labels: outside the horizontal scroll, so they stay put while time scrolls.
++                VStack(alignment: .leading, spacing: LiveGuideLayout.rowGap) {
++                    Color.clear.frame(height: LiveGuideLayout.headerHeight)
++                    ForEach(guide.rows, id: \.sportKey) { row in
++                        Text(row.label)
++                            .font(Theme.Font.sectionTitle)
++                            .foregroundStyle(Theme.Palette.textPrimary)
++                            .lineLimit(2)
++                            .frame(width: LiveGuideLayout.labelColumnWidth, height: rowHeight(row), alignment: .leading)
++                    }
++                }
++                ScrollViewReader { proxy in
++                    ScrollView(.horizontal) {
++                        ZStack(alignment: .topLeading) {
++                            VStack(alignment: .leading, spacing: LiveGuideLayout.rowGap) {
++                                timeHeader(slots, slotWidth: slotWidth)
++                                ForEach(guide.rows, id: \.sportKey) { row in
++                                    VStack(alignment: .leading, spacing: LiveGuideLayout.laneGap) {
++                                        ForEach(Array(row.lanes.enumerated()), id: \.offset) { _, lane in
++                                            laneView(lane, guide: guide, totalWidth: totalWidth)
++                                        }
++                                    }
++                                }
++                            }
++                            nowLine(guide)
++                        }
++                        .frame(width: totalWidth, alignment: .topLeading)
++                        .padding(.vertical, Theme.Spacing.sm)
++                    }
++                    .scrollClipDisabled()
++                    .onAppear {
++                        proxy.scrollTo(nowSlot, anchor: .leading)
++                        focusFirst(guide)
++                    }
++                }
++            }
++        }
++        .scrollClipDisabled()
++    }
++
++    private func timeHeader(_ slots: [Int64], slotWidth: CGFloat) -> some View {
++        HStack(spacing: 0) {
++            ForEach(slots, id: \.self) { slot in
++                Text(Date(timeIntervalSince1970: TimeInterval(slot) / 1000), format: .dateTime.hour().minute())
++                    .font(Theme.Font.meta)
++                    .foregroundStyle(Theme.Palette.textSecondary)
++                    .frame(width: slotWidth, height: LiveGuideLayout.headerHeight, alignment: .leading)
++                    .overlay(alignment: .leading) {
++                        Rectangle().fill(Theme.Palette.outline).frame(width: 2)
++                    }
++                    .id(slot)
++            }
++        }
++    }
++
++    private func laneView(_ lane: [LiveGuideEvent], guide: LiveGuideModel, totalWidth: CGFloat) -> some View {
++        ZStack(alignment: .topLeading) {
++            ForEach(lane, id: \.key) { event in
++                let start = max(x(event.startEpochMs, guide), 0)
++                let width = max(x(event.endEpochMs, guide) - start - LiveGuideLayout.blockGap, LiveGuideLayout.minBlockWidth)
++                NavigationLink(value: TitleRoute(preview: event.preview)) {
++                    LiveGuideBlock(event: event)
++                        .frame(width: width, height: LiveGuideLayout.laneHeight)
++                }
++                .buttonStyle(LiveGuideBlockStyle())
++                .focused($focusedKey, equals: event.key)
++                .titleHoldMenu(preview: event.preview)
++                .accessibilityIdentifier("live_guide_event")
++                // Padding, not offset: the focus engine needs the block's real layout frame.
++                .padding(.leading, start)
++            }
++        }
++        .frame(width: totalWidth, height: LiveGuideLayout.laneHeight, alignment: .topLeading)
++    }
++
++    private func nowLine(_ guide: LiveGuideModel) -> some View {
++        Rectangle()
++            .fill(Theme.Palette.accent)
++            .frame(width: LiveGuideLayout.nowLineWidth)
++            .frame(maxHeight: .infinity)
++            .padding(.leading, x(guide.nowEpochMs, guide))
++            .allowsHitTesting(false)
++            .accessibilityHidden(true)
++    }
++
++    /// First open: focus the earliest live game, else the first game, so Select plays something now.
++    private func focusFirst(_ guide: LiveGuideModel) {
++        guard !didInitialFocus else { return }
++        didInitialFocus = true
++        let events = guide.rows.flatMap { $0.lanes.flatMap { $0 } }
++        let pick = events.filter(\.isLive).min { $0.startEpochMs < $1.startEpochMs } ?? events.first
++        DispatchQueue.main.async { focusedKey = pick?.key }
++    }
++}
++
++/// A game block: title, then "Live" or the start time, and the sources when more than one lists it.
++private struct LiveGuideBlock: View {
++    let event: LiveGuideEvent
++    @Environment(\.isFocused) private var isFocused
++
++    var body: some View {
++        VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
++            Text(event.title)
++                .font(Theme.Font.cardTitle.weight(.semibold))
++                .lineLimit(1)
++            HStack(spacing: Theme.Spacing.xs) {
++                if event.isLive {
++                    Circle().fill(Theme.Palette.accent).frame(width: 12, height: 12)
++                    Text(String(localized: "Live")).font(Theme.Font.caption.weight(.bold))
++                } else {
++                    Text(Date(timeIntervalSince1970: TimeInterval(event.startEpochMs) / 1000), format: .dateTime.hour().minute())
++                        .font(Theme.Font.caption)
++                }
++                if event.listings.count > 1 {
++                    Text(event.listings.map(\.sourceLabel).joined(separator: " \u{00B7} "))
++                        .font(Theme.Font.caption)
++                        .lineLimit(1)
++                        .opacity(0.75)
++                }
++            }
++        }
++        .foregroundStyle(isFocused ? Color.black : Theme.Palette.textPrimary)
++        .padding(.horizontal, Theme.Spacing.md)
++        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
++        .background(
++            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
++                .fill(isFocused ? Color.white : (event.isLive ? Theme.Palette.surfaceElevated : Theme.Palette.surface))
++        )
++        .overlay(alignment: .leading) {
++            if event.isLive && !isFocused {
++                UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.card, bottomLeadingRadius: Theme.Radius.card, style: .continuous)
++                    .fill(Theme.Palette.accent)
++                    .frame(width: 6)
++            }
++        }
++    }
++}
++
++/// Focus treatment for guide blocks: a gentle lift; the block itself turns white (see `LiveGuideBlock`).
++private struct LiveGuideBlockStyle: ButtonStyle {
++    func makeBody(configuration: Configuration) -> some View {
++        LiveGuideBlockStyleBody(configuration: configuration)
++    }
++}
++
++private struct LiveGuideBlockStyleBody: View {
++    let configuration: ButtonStyleConfiguration
++    @Environment(\.isFocused) private var isFocused
++
++    var body: some View {
++        configuration.label
++            .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? 1.04 : 1))
++            .shadow(color: .black.opacity(isFocused ? 0.5 : 0), radius: 16, y: 8)
++            .animation(.easeOut(duration: 0.15), value: isFocused)
++    }
++}
+diff --git a/iosApp/NuvioTV/Screens/PeopleHubView.swift b/iosApp/NuvioTV/Screens/PeopleHubView.swift
+new file mode 100644
+index 0000000..a47c581
+--- /dev/null
++++ b/iosApp/NuvioTV/Screens/PeopleHubView.swift
+@@ -0,0 +1,199 @@
++import SwiftUI
++import SharedCore
++
++/// The People hub (owner 2026-12-13): one page with Directors / Actors / Together tabs over the
++/// People collection (`PeopleHub` in shared). Reached from the trailing "People" tile of the
++/// People row on Home; a person's tile opens their folder (`FolderRoute`) as anywhere else.
++struct PeopleHubRoute: Hashable {
++    let collectionId: String
++}
++
++/// The trailing tile of the People row: a circle like the headshots, the hub's three tabs as caption.
++struct PeopleHubTile: View {
++    let title: String
++    var stillFocused: Bool = false
++    @Environment(\.posterStyle) private var style
++
++    var body: some View {
++        VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
++            ZStack {
++                Circle().fill(Theme.Palette.surface)
++                Image(systemName: "person.2.fill")
++                    .font(.system(size: style.width * 0.28, weight: .semibold))
++                    .foregroundStyle(Theme.Palette.textSecondary)
++                    .accessibilityHidden(true)
++            }
++            .frame(width: style.width, height: style.width)
++            Text(title)
++                .font(Theme.Font.meta)
++                .foregroundStyle(Theme.Palette.textPrimary)
++                .lineLimit(1)
++                .frame(width: style.width, alignment: .leading)
++        }
++        .accessibilityElement(children: .combine)
++        .accessibilityIdentifier("people_hub_tile")
++    }
++}
++
++@MainActor
++final class PeopleHubViewModel: ObservableObject {
++    enum Tab: Hashable { case directors, actors, together }
++
++    @Published var tab: Tab = .directors
++    @Published private(set) var collection: NuvioCollection?
++    @Published private(set) var together: [PeopleTogetherTitle] = []
++    @Published private(set) var togetherLoading = false
++
++    private let collectionId: String
++    private var watcher: FlowWatcher?
++    private var togetherKey: Int?
++
++    init(collectionId: String) {
++        self.collectionId = collectionId
++    }
++
++    func start() {
++        guard watcher == nil else { return }
++        watcher = FlowWatcherKt.watch(CollectionRepository.shared.collections) { [weak self] emitted in
++            guard let self, let all = emitted as? [NuvioCollection] else { return }
++            DispatchQueue.main.async {
++                self.collection = all.first { $0.id == self.collectionId }
++                if self.tab == .together { self.loadTogether() }
++            }
++        }
++    }
++
++    func stop() {
++        watcher?.cancel()
++        watcher = nil
++    }
++
++    func folders(_ role: PersonRole) -> [CollectionFolder] {
++        guard let collection else { return [] }
++        return PeopleHub.shared.folders(collection: collection, role: role)
++    }
++
++    /// Fetches once per hub content (a person added or removed elsewhere refetches).
++    func loadTogether() {
++        guard let collection else { return }
++        let key = collection.folders.hashValue
++        guard key != togetherKey else { return }
++        togetherKey = key
++        togetherLoading = true
++        PeopleHubBridge.shared.loadTogether(collection: collection) { [weak self] titles, _ in
++            DispatchQueue.main.async {
++                guard let self, self.togetherKey == key else { return }
++                self.together = titles ?? []
++                self.togetherLoading = false
++            }
++        }
++    }
++}
++
++struct PeopleHubView: View {
++    let route: PeopleHubRoute
++    @StateObject private var model: PeopleHubViewModel
++    @Environment(\.posterStyle) private var posterStyle
++
++    init(route: PeopleHubRoute) {
++        self.route = route
++        _model = StateObject(wrappedValue: PeopleHubViewModel(collectionId: route.collectionId))
++    }
++
++    private var columns: [GridItem] {
++        [GridItem(.adaptive(minimum: posterStyle.width + Theme.Spacing.rowGap), spacing: Theme.Spacing.rowGap)]
++    }
++
++    var body: some View {
++        ZStack {
++            Theme.Palette.background.ignoresSafeArea()
++            ScrollView(.vertical) {
++                VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
++                    Text(model.collection?.title ?? String(localized: "People"))
++                        .font(Theme.Font.screenTitle)
++                        .foregroundStyle(Theme.Palette.textPrimary)
++
++                    // Tabs in their own full-width focus section: Up from any card reaches them.
++                    HStack(spacing: Theme.Spacing.sm) {
++                        tabChip(String(localized: "Directors"), .directors, id: "people_tab_directors")
++                        tabChip(String(localized: "Actors"), .actors, id: "people_tab_actors")
++                        tabChip(String(localized: "Together"), .together, id: "people_tab_together")
++                        Spacer(minLength: 0)
++                    }
++                    .focusSection()
++
++                    content
++                }
++                .padding(Theme.Spacing.screen)
++                .frame(maxWidth: .infinity, alignment: .leading)
++            }
++            .scrollClipDisabled()
++        }
++        .onAppear { model.start() }
++        .onDisappear { model.stop() }
++    }
++
++    private func tabChip(_ title: String, _ tab: PeopleHubViewModel.Tab, id: String) -> some View {
++        FilterChip(title: title, isActive: model.tab == tab) {
++            model.tab = tab
++            if tab == .together { model.loadTogether() }
++        }
++        .accessibilityIdentifier(id)
++    }
++
++    @ViewBuilder
++    private var content: some View {
++        switch model.tab {
++        case .directors: peopleGrid(model.folders(.director))
++        case .actors: peopleGrid(model.folders(.actor))
++        case .together: togetherGrid
++        }
++    }
++
++    @ViewBuilder
++    private func peopleGrid(_ folders: [CollectionFolder]) -> some View {
++        if folders.isEmpty {
++            emptyText(String(localized: "Open a person\u{2019}s page and choose Director or Actor to add them here."))
++        } else {
++            LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
++                ForEach(folders, id: \.id) { folder in
++                    NavigationLink(value: FolderRoute(collectionId: route.collectionId, folder: folder)) {
++                        FolderTile(folder: folder, collectionId: route.collectionId)
++                    }
++                    .cardFocusButtonStyle(lift: FolderTile.buttonLift)
++                    .posterButtonShape()
++                }
++            }
++        }
++    }
++
++    @ViewBuilder
++    private var togetherGrid: some View {
++        if model.togetherLoading && model.together.isEmpty {
++            ProgressView().frame(maxWidth: .infinity).padding(.vertical, Theme.Spacing.xl)
++        } else if model.together.isEmpty {
++            emptyText(String(localized: "No titles shared by two or more of your people yet."))
++        } else {
++            LazyVGrid(columns: columns, spacing: Theme.Spacing.xl) {
++                ForEach(model.together, id: \.preview.id) { entry in
++                    NavigationLink(value: TitleRoute(preview: entry.preview)) {
++                        PosterCard(title: entry.preview.name, imageURL: entry.preview.poster,
++                                   fallbackImageURL: entry.preview.rawPosterUrl,
++                                   footnote: entry.people.joined(separator: " \u{00B7} "))
++                    }
++                    .cardFocusButtonStyle()
++                    .posterButtonShape()
++                    .titleHoldMenu(preview: entry.preview)
++                }
++            }
++        }
++    }
++
++    private func emptyText(_ text: String) -> some View {
++        Text(text)
++            .font(Theme.Font.body)
++            .foregroundStyle(Theme.Palette.textSecondary)
++            .frame(maxWidth: 900, alignment: .leading)
++            .padding(.vertical, Theme.Spacing.xl)
++    }
++}
+diff --git a/iosApp/NuvioTV/Screens/PersonDetailView.swift b/iosApp/NuvioTV/Screens/PersonDetailView.swift
+index 2f13b18..5730b2f 100644
+--- a/iosApp/NuvioTV/Screens/PersonDetailView.swift
++++ b/iosApp/NuvioTV/Screens/PersonDetailView.swift
+@@ -24,6 +24,8 @@ struct PersonDetailView: View {
+     @State private var bioShownHeight: CGFloat = 0
+     @State private var bioFullHeight: CGFloat = 0
+     @State private var showsFullBio = false
++    /// The People hub roles this person holds, read on appear and after each toggle.
++    @State private var peopleRoles: Set<PersonRole> = []
+ 
+     private var bioTruncated: Bool {
+         PersonBioTeaser.isTruncated(fullHeight: bioFullHeight, shownHeight: bioShownHeight)
+@@ -43,6 +45,14 @@ struct PersonDetailView: View {
+                 VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
+                     topBlock
+ 
++                    // People hub (owner 2026-12-13): add/remove this person as a Director or
++                    // Actor in the one 'People' row. Its own full-width focus section between the
++                    // top block and the credits: Down from the block lands here, Up from Movies too.
++                    if let person = model.person {
++                        peopleChips(person)
++                            .focusSection()
++                    }
++
+                     // Each row is its own focus region, so vertical D-pad moves land on the row's
+                     // nearest poster instead of geometrically skipping past it (same reason as
+                     // DetailView's EpisodesSection).
+@@ -81,6 +91,36 @@ struct PersonDetailView: View {
+ 
+     // MARK: - Sections
+ 
++    /// "People" + Director / Actor toggle chips (`FilterChip`: checkmark + accent fill when held).
++    private func peopleChips(_ person: PersonDetail) -> some View {
++        HStack(spacing: Theme.Spacing.sm) {
++            Text("People")
++                .font(Theme.Font.meta)
++                .foregroundStyle(Theme.Palette.textSecondary)
++            ForEach([PersonRole.director, PersonRole.actor], id: \.self) { role in
++                FilterChip(
++                    title: role == .director ? String(localized: "Director") : String(localized: "Actor"),
++                    systemImage: "plus.circle",
++                    isActive: peopleRoles.contains(role)
++                ) {
++                    let pick = PersonPick(tmdbId: person.tmdbId, name: person.name, profileImageUrl: person.profilePhoto)
++                    _ = PeopleHubStore.shared.toggle(person: pick, role: role)
++                    refreshPeopleRoles(person.tmdbId)
++                }
++                .accessibilityIdentifier(role == .director ? "person_people_director" : "person_people_actor")
++            }
++            Spacer(minLength: 0)
++        }
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .onAppear { refreshPeopleRoles(person.tmdbId) }
++    }
++
++    private func refreshPeopleRoles(_ tmdbId: Int32) {
++        peopleRoles = Set([PersonRole.director, PersonRole.actor].filter {
++            PeopleHubStore.shared.hasRole(tmdbId: tmdbId, role: $0)
++        })
++    }
++
+     /// Header + biography as ONE focusable — but non-interactive — region.
+     ///
+     /// BUG-34: the credit posters used to be this page's only focusable views, so the instant the
+diff --git a/iosApp/NuvioTVUITests/LiveGuideUITests.swift b/iosApp/NuvioTVUITests/LiveGuideUITests.swift
+new file mode 100644
+index 0000000..4e6552a
+--- /dev/null
++++ b/iosApp/NuvioTVUITests/LiveGuideUITests.swift
+@@ -0,0 +1,302 @@
++import XCTest
++
++/// The live sports guide (owner 2026-12-13, "classic TV grid"), driven with the remote: a folder with
++/// layout "guide" opens the grid (not the poster tabs), games sit in sport rows, overlapping games on
++/// separate lanes, focus starts on a live game, Right/Down move between games, and Select opens the
++/// game's detail page.
++///
++/// Data is a local stub add-on (two catalogs, Live and Upcoming) whose games are timed around the
++/// test's own now, so the screenshots never depend on what is really on. It comes in through the
++/// DEBUG `-debug.addonManifestUrls` knob; the folder through `-debug.collectionsSeedJsonB64`. Runs on
++/// a FRESH simulator as a guest (own onboarding, `ResultsRefinementFocusUITests`' recipe).
++///
++/// Helpers are this file's own (the harness's duplication rule).
++final class LiveGuideUITests: XCTestCase {
++
++    let remote = XCUIRemote.shared
++    private static let stubPath = "/zz-guide/"
++    private static let folderTitle = "ZZ Live Guide"
++
++    override func setUpWithError() throws { continueAfterFailure = true }
++
++    // MARK: - Stub data
++
++    private static func iso(_ minutesFromNow: Double) -> String {
++        let f = ISO8601DateFormatter()
++        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
++        return f.string(from: Date().addingTimeInterval(minutesFromNow * 60))
++    }
++
++    private static func meta(_ id: String, _ name: String, _ genre: String, _ minutes: Double?) -> String {
++        let released = minutes.map { ",\"released\":\"\(iso($0))\"" } ?? ""
++        return "{\"id\":\"\(id)\",\"type\":\"tv\",\"name\":\"\(name)\",\"genres\":[\"\(genre)\"],\"posterShape\":\"landscape\"\(released)}"
++    }
++
++    private static let manifest = """
++    {"id":"zz.live.guide","version":"1.0.0","name":"ZZ Guide","types":["tv"],"resources":["catalog","meta"],
++     "catalogs":[{"type":"tv","id":"zzlive","name":"Live Now"},{"type":"tv","id":"zzupcoming","name":"Upcoming"}]}
++    """
++
++    /// Live: two overlapping football games (two lanes) and a basketball game with no time (estimated start).
++    private static var liveCatalog: String {
++        "{\"metas\":[" + [
++            meta("zz:kc", "🔴 LIVE: ZZ Chiefs vs. ZZ Bengals", "AMERICAN_FOOTBALL", -35),
++            meta("zz:lar", "🔴 LIVE: ZZ Rams vs. ZZ Niners", "AMERICAN_FOOTBALL", -20),
++            meta("zz:bos", "LIVE · ZZ Celtics vs ZZ Nets", "NBA", nil),
++        ].joined(separator: ",") + "]}"
++    }
++
++    /// Upcoming: the Chiefs game again (merges into one block), then later games in other sports.
++    private static var upcomingCatalog: String {
++        "{\"metas\":[" + [
++            meta("zz:kc-up", "⏱️ ZZ Chiefs vs ZZ Bengals", "AMERICAN_FOOTBALL", -35),
++            meta("zz:soc", "⏱️ ZZ Madrid vs. ZZ Osasuna", "FOOTBALL", 45),
++            meta("zz:nhl", "⏱️ ZZ Kings vs ZZ Ducks", "HOCKEY", 90),
++            meta("zz:sail", "⏱️ ZZ Sail Grand Prix • New", "OTHER", 150),
++        ].joined(separator: ",") + "]}"
++    }
++
++    private static func seed(_ origin: String) -> String {
++        let src = { (cat: String) in
++            "{\"provider\":\"addon\",\"addonId\":\"zz.live.guide\",\"type\":\"tv\",\"catalogId\":\"\(cat)\"}"
++        }
++        return """
++        [{"id":"zz-guide-collection","title":"ZZ Guide Row","pinToTop":true,"showAllTab":true,"folders":[{"id":"zz-guide-folder","title":"\(folderTitle)","hideTitle":false,"tileShape":"LANDSCAPE","layout":"guide","sources":[\(src("zzlive")),\(src("zzupcoming"))]}]}]
++        """
++    }
++
++    // MARK: - Helpers
++
++    private func pause(_ s: TimeInterval) { Thread.sleep(forTimeInterval: s) }
++
++    private func shot(_ name: String) {
++        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
++        a.name = name
++        a.lifetime = .keepAlways
++        add(a)
++    }
++
++    private func note(_ text: String) {
++        print("[LiveGuideUITests] \(text)")
++        let a = XCTAttachment(string: text)
++        a.lifetime = .keepAlways
++        add(a)
++    }
++
++    private func poll(_ timeout: TimeInterval, step: TimeInterval = 0.3, _ c: () -> Bool) -> Bool {
++        let end = Date().addingTimeInterval(timeout)
++        while Date() < end { if c() { return true }; pause(step) }
++        return c()
++    }
++
++    private static func token(_ line: String, _ key: String) -> String? {
++        for part in line.split(separator: " ") {
++            let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
++            if pair.count == 2, pair[0] == Substring(key) { return String(pair[1]) }
++        }
++        return nil
++    }
++
++    private func label(_ app: XCUIApplication, _ id: String) -> String {
++        let e = app.descendants(matching: .any)[id].firstMatch
++        return e.exists ? e.label : ""
++    }
++
++    private struct FocusNode { let identifier: String; let label: String; let frame: CGRect }
++
++    private func focusedNodes(_ app: XCUIApplication) -> [FocusNode] {
++        guard let root = try? app.snapshot() else { return [] }
++        var out: [FocusNode] = []
++        func walk(_ node: XCUIElementSnapshot) {
++            if node.hasFocus { out.append(FocusNode(identifier: node.identifier, label: node.label, frame: node.frame)) }
++            node.children.forEach(walk)
++        }
++        walk(root)
++        return out
++    }
++
++    private func focusDump(_ app: XCUIApplication) -> String {
++        focusedNodes(app).map { "\($0.identifier)|\($0.label)|\(Int($0.frame.minX)),\(Int($0.frame.minY)),\(Int($0.frame.width))x\(Int($0.frame.height))" }
++            .joined(separator: " ; ")
++    }
++
++    /// The focused guide block (its label and frame), nil when focus is not on a block.
++    private func focusedBlock(_ app: XCUIApplication) -> FocusNode? {
++        focusedNodes(app).last { $0.identifier == "live_guide_event" }
++    }
++
++    private func press(_ b: XCUIRemote.Button, times: Int, gap: TimeInterval) {
++        for _ in 0..<times { remote.press(b); pause(gap) }
++    }
++
++    /// Fresh simulator: Welcome → Continue as Guest → the picker's default profile → Home, then
++    /// Down to the seeded folder tile and Select (`ResultsRefinementFocusUITests.openFolder`).
++    private func openFolder(_ args: [String], tag: String) -> XCUIApplication? {
++        let probeId = "debug_hero"
++        let app = XCUIApplication()
++        app.launchArguments = ["-home_layout", "classic", "-sidebar_style", "tabs", "-inline_trailers_enabled", "NO",
++                               "-debug.posterSizeOverride", "medium", "-debug.posterHideTitles", "NO",
++                               "-debug.rememberLastProfile", "NO"] + args
++        app.launch()
++
++        let guest = app.buttons["Continue as Guest"]
++        let addProfile = app.buttons["Add Profile"]
++        let profileTile = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Profile' AND NOT (label CONTAINS 'Add Profile')")).firstMatch
++        let hero = { app.descendants(matching: .any)[probeId].firstMatch }
++        _ = poll(90) { guest.exists || addProfile.exists || hero().exists }
++        if guest.exists {
++            press(.down, times: 2, gap: 0.6)
++            press(.left, times: 4, gap: 0.5)
++            for _ in 0..<4 where !guest.hasFocus { remote.press(.right); pause(0.6) }
++            guard guest.hasFocus else {
++                shot("\(tag)-welcome")
++                XCTFail("[\(tag)] Continue as Guest never took focus (focused: \(focusDump(app)))")
++                return nil
++            }
++            remote.press(.select)
++            _ = poll(60) { addProfile.exists || hero().exists }
++        }
++        pause(3)
++        if addProfile.exists, !profileTile.exists, !hero().exists {
++            pause(2)
++            remote.press(.select)
++            pause(4)
++            let save = app.buttons["Save"]
++            guard save.waitForExistence(timeout: 5) else {
++                shot("\(tag)-profile-save")
++                XCTFail("[\(tag)] the Add Profile editor has no Save button")
++                return nil
++            }
++            for _ in 0..<6 where !save.hasFocus { remote.press(.down); pause(0.6) }
++            guard save.hasFocus else {
++                shot("\(tag)-profile-save-focus")
++                XCTFail("[\(tag)] Save never took focus (focused: \(focusDump(app)))")
++                return nil
++            }
++            remote.press(.select)
++            pause(6)
++            app.terminate()
++            pause(1)
++            app.launch()
++            _ = poll(60) { profileTile.exists || hero().exists }
++        }
++        if profileTile.exists, !hero().exists {
++            pause(2)
++            press(.left, times: 1, gap: 0.6)
++            guard profileTile.hasFocus else {
++                shot("\(tag)-picker")
++                XCTFail("[\(tag)] the profile tile never took focus (focused: \(focusDump(app)))")
++                return nil
++            }
++            remote.press(.select)
++        }
++        guard poll(90, { hero().exists }) else {
++            shot("\(tag)-no-home")
++            XCTFail("[\(tag)] Home never showed \(probeId)")
++            return nil
++        }
++        pause(12)
++
++        var found = false
++        var last = ""
++        var stalled = 0
++        for _ in 0..<45 {
++            remote.press(.down)
++            pause(0.5)
++            let fitem = Self.token(label(app, probeId), "fitem") ?? ""
++            if fitem.contains("nuvio-folder://") { found = true; break }
++            if fitem == last { stalled += 1 } else { stalled = 0; last = fitem }
++            if stalled >= 6 { break }
++        }
++        guard found else {
++            shot("\(tag)-no-folder-tile")
++            XCTFail("[\(tag)] the seeded guide folder tile never took focus on Home (seed refused?)")
++            return nil
++        }
++        shot("\(tag)-home-tile")
++        remote.press(.select)
++        return app
++    }
++
++    // MARK: - Test
++
++    func testGuideFolderOpensGridAndWalksGames() throws {
++        let stub = DiscoveryStubServer(routes: [
++            (prefix: "\(Self.stubPath)manifest.json", body: Self.manifest),
++            (prefix: "\(Self.stubPath)catalog/tv/zzlive", body: Self.liveCatalog),
++            (prefix: "\(Self.stubPath)catalog/tv/zzupcoming", body: Self.upcomingCatalog),
++        ])
++        try stub.start()
++        addTeardownBlock { stub.stop() }
++        let args = ["-debug.addonManifestRemoveMatching", Self.stubPath,
++                    "-debug.addonManifestUrls", "\(stub.origin)\(Self.stubPath)manifest.json",
++                    "-debug.collectionsSeedJsonB64", Data(Self.seed(stub.origin).utf8).base64EncodedString()]
++
++        // The add-on installs during the first launch; if the guide opened before it landed, back
++        // out and open it again (one retry).
++        var app: XCUIApplication?
++        var blocks: XCUIElementQuery?
++        for attempt in 1...2 {
++            guard let opened = openFolder(args, tag: "guide\(attempt)") else { return }
++            app = opened
++            let query = opened.descendants(matching: .any).matching(identifier: "live_guide_event")
++            if poll(45, { query.count >= 5 }) { blocks = query; break }
++            shot("guide\(attempt)-not-loaded")
++            note("attempt \(attempt): \(query.count) blocks; poster grid instead? \(opened.descendants(matching: .any)["folder_grid_first_tile"].exists)")
++            remote.press(.menu)
++            pause(3)
++            opened.terminate()
++        }
++        guard let app, let blocks else {
++            XCTFail("the guide never showed its games (layout \"guide\" not honoured, or the stub add-on never installed)")
++            return
++        }
++        pause(2)
++        shot("guide-open")
++
++        // 1. It is the guide, not the poster tabs.
++        XCTAssertFalse(app.descendants(matching: .any)["folder_grid_first_tile"].exists, "the poster grid showed instead of the guide")
++
++        // 2. Rows, lanes and the merged duplicate: 6 games (the Chiefs listed twice → one block).
++        note("blocks=\(blocks.count)")
++        XCTAssertEqual(blocks.count, 6, "expected 6 game blocks (Chiefs merged across Live and Upcoming)")
++        let chiefs = blocks.matching(NSPredicate(format: "label CONTAINS 'ZZ Chiefs'"))
++        XCTAssertEqual(chiefs.count, 1, "the Chiefs game should be one block")
++        let rams = blocks.matching(NSPredicate(format: "label CONTAINS 'ZZ Rams'")).firstMatch
++        if chiefs.firstMatch.exists, rams.exists {
++            XCTAssertNotEqual(chiefs.firstMatch.frame.minY, rams.frame.minY, "overlapping football games must be on separate lanes")
++        }
++        for name in ["Football", "Basketball", "Soccer", "Hockey", "Other"] {
++            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists,
++                          "sport row \(name) is missing")
++        }
++
++        // 3. Focus starts on a live game (the earliest: the Chiefs).
++        let start = poll(10) { focusedBlock(app) != nil }
++        let first = focusedBlock(app)
++        note("initial focus: \(focusDump(app))")
++        XCTAssertTrue(start && (first?.label.contains("ZZ Chiefs") ?? false), "focus should start on the earliest live game")
++
++        // 4. Remote walk: Down to the next lane/row, Right along time; every press lands on a block.
++        var path: [String] = [first?.label ?? "-"]
++        for (button, name) in [(XCUIRemote.Button.down, "down"), (.down, "down"), (.right, "right"), (.down, "down"), (.up, "up")] {
++            remote.press(button)
++            pause(1)
++            let now = focusedBlock(app)
++            path.append("\(name)→\(now?.label ?? "NOT A BLOCK: \(focusDump(app))")")
++            XCTAssertNotNil(now, "after \(name), focus left the guide's games")
++        }
++        note("walk: " + path.joined(separator: " | "))
++        shot("guide-walked")
++
++        // 5. Select opens the game's detail page.
++        remote.press(.select)
++        pause(4)
++        shot("guide-detail")
++        XCTAssertFalse(blocks.firstMatch.isHittable, "Select should leave the guide for the game's detail page")
++        remote.press(.menu)
++        pause(2)
++        XCTAssertTrue(poll(10) { focusedBlock(app) != nil }, "Back should return to the guide with a game focused")
++        shot("guide-back")
++    }
++}
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionModels.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionModels.kt
+index a3a0d5d..0b04b63 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionModels.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionModels.kt
+@@ -196,12 +196,19 @@ data class CollectionFolder(
+     val heroBackdropUrl: String? = null,
+     val heroVideoUrl: String? = null,
+     val titleLogoUrl: String? = null,
++    /** How the folder opens: "grid" (tabs of posters) or "guide" (live sports TV guide). Unknown values open as grid. */
++    val layout: String = "grid",
+ ) {
++    /** Opens as the live sports guide ([LiveGuide]) instead of the tabbed grid. */
++    val isGuide: Boolean
++        get() = layout.trim().equals("guide", ignoreCase = true)
++
+     val posterShape: PosterShape
+         get() = when (tileShape.lowercase()) {
+             "poster" -> PosterShape.Poster
+             "landscape", "wide" -> PosterShape.Landscape
+-            "square" -> PosterShape.Square
++            // People hub headshots: a square tile the apps round into a circle.
++            "square", "circle" -> PosterShape.Square
+             else -> PosterShape.Poster
+         }
+ 
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionRepository.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionRepository.kt
+index 3b5dafb..ce0e5ac 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionRepository.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/CollectionRepository.kt
+@@ -126,6 +126,20 @@ object CollectionRepository {
+         persist()
+     }
+ 
++    /**
++     * Read-modify-write under the mutation lock, so a sync pull can't land between the read and the
++     * write (People hub toggles). An unchanged result writes nothing.
++     */
++    fun mutate(transform: (List<Collection>) -> List<Collection>): Unit = synchronized(mutationLock) {
++        ensureLoaded()
++        val current = _collections.value
++        val next = transform(current)
++        if (next == current) return@synchronized
++        val normalized = normalizeCollections(next, source = "mutate")
++        _collections.value = CollectionMobileSettingsRepository.applyToCollections(normalized)
++        persist()
++    }
++
+     fun moveUp(index: Int) {
+         moveByIndex(index, index - 1)
+     }
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/LiveGuide.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/LiveGuide.kt
+new file mode 100644
+index 0000000..873e7cd
+--- /dev/null
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/LiveGuide.kt
+@@ -0,0 +1,202 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.addons.AddonRepository
++import com.nuvio.app.features.catalog.fetchCatalogPage
++import com.nuvio.app.features.home.MetaPreview
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
++import kotlin.time.Clock
++import kotlin.time.Instant
++
++/** One add-on's listing of a game: what plays when the block is chosen. */
++data class LiveGuideListing(
++    val preview: MetaPreview,
++    /** The source's label (catalog or add-on name), shown when a game has more than one listing. */
++    val sourceLabel: String,
++)
++
++/** A block in the guide: one game, possibly listed by several sources. */
++data class LiveGuideEvent(
++    val key: String,
++    val title: String,
++    val startEpochMs: Long,
++    val endEpochMs: Long,
++    val isLive: Boolean,
++    /** True when the start is a guess (a live game listed without a time). */
++    val startEstimated: Boolean,
++    val listings: List<LiveGuideListing>,
++) {
++    val preview: MetaPreview get() = listings.first().preview
++}
++
++/** A sport's lanes: games that overlap go on separate lanes of the same row. */
++data class LiveGuideRow(
++    val sportKey: String,
++    val label: String,
++    val lanes: List<List<LiveGuideEvent>>,
++)
++
++data class LiveGuideModel(
++    val windowStartEpochMs: Long,
++    val windowEndEpochMs: Long,
++    val nowEpochMs: Long,
++    val slotMinutes: Int,
++    val rows: List<LiveGuideRow>,
++) {
++    /** Column start times across the guide, one per [slotMinutes]. */
++    val slotStartsEpochMs: List<Long>
++        get() = generateSequence(windowStartEpochMs) { it + slotMinutes * MINUTE_MS }
++            .takeWhile { it < windowEndEpochMs }.toList()
++
++    val isEmpty: Boolean get() = rows.isEmpty()
++}
++
++private const val MINUTE_MS = 60_000L
++
++/**
++ * The live sports guide (owner 2026-12-13, "classic TV grid"): a folder with layout "guide" lists
++ * its add-on catalogs' games on a time grid, one row per sport, overlapping games on extra lanes.
++ * Add-ons give start times only (Stremio `released`), so a game's length comes from
++ * [LiveGuideTuning.durationBySport]. Games listed by more than one source (same cleaned name)
++ * become one block with several listings. Pure: [build] takes the items, [LiveGuideRepository]
++ * fetches them.
++ */
++object LiveGuide {
++
++    fun build(
++        sources: List<Pair<String, List<MetaPreview>>>,
++        tuning: LiveGuideTuning,
++        nowEpochMs: Long,
++    ): LiveGuideModel {
++        val slotMs = tuning.slotMinutes * MINUTE_MS
++        val windowStart = floorTo(nowEpochMs - tuning.windowBackMinutes * MINUTE_MS, slotMs)
++        val horizon = nowEpochMs + tuning.windowAheadHours * 60 * MINUTE_MS
++
++        val events = linkedMapOf<String, MutableList<Pair<LiveGuideListing, MetaPreview>>>()
++        sources.forEach { (label, items) ->
++            items.forEach { preview ->
++                val key = matchKey(displayName(preview.name, tuning))
++                if (key.isNotEmpty()) events.getOrPut(key) { mutableListOf() } += LiveGuideListing(preview, label) to preview
++            }
++        }
++
++        val built = events.mapNotNull { (key, listings) ->
++            val previews = listings.map { it.second }
++            val live = previews.any { isLive(it, tuning) }
++            val start = previews.firstNotNullOfOrNull { parseStart(it.rawReleaseDate) }
++            val sport = previews.firstNotNullOfOrNull { sportKey(it, tuning) } ?: "OTHER"
++            val durationMs = (tuning.durationBySport[sport] ?: tuning.defaultDurationMinutes) * MINUTE_MS
++            val begin = start ?: if (live) nowEpochMs - tuning.untimedLiveStartedMinutes * MINUTE_MS else return@mapNotNull null
++            // A live game past its expected end keeps a sliver up to now so it stays selectable.
++            val end = maxOf(begin + durationMs, if (live) nowEpochMs + slotMs else 0L)
++            if (end <= windowStart || begin > horizon) return@mapNotNull null
++            if (!live && end <= nowEpochMs) return@mapNotNull null
++            sport to LiveGuideEvent(
++                key = key,
++                title = displayName(previews.first().name, tuning),
++                startEpochMs = begin,
++                endEpochMs = end,
++                isLive = live || (begin <= nowEpochMs && nowEpochMs < end),
++                startEstimated = start == null,
++                listings = listings.map { it.first },
++            )
++        }
++
++        val windowEnd = maxOf(
++            windowStart + slotMs * 4,
++            ceilTo(minOf(built.maxOfOrNull { it.second.endEpochMs } ?: 0L, horizon + slotMs), slotMs),
++        )
++        val rows = built.groupBy({ it.first }, { it.second })
++            .map { (sport, list) -> LiveGuideRow(sport, label(sport, tuning), lanes(list)) }
++            .sortedWith(compareBy<LiveGuideRow> { tuning.sportOrder.indexOf(it.sportKey).let { i -> if (i < 0) Int.MAX_VALUE else i } }
++                .thenBy { it.label })
++        return LiveGuideModel(windowStart, windowEnd, nowEpochMs, tuning.slotMinutes, rows)
++    }
++
++    /** Greedy lane packing: each game goes on the first lane it fits after, games in start order. */
++    internal fun lanes(events: List<LiveGuideEvent>): List<List<LiveGuideEvent>> {
++        val lanes = mutableListOf<MutableList<LiveGuideEvent>>()
++        events.sortedWith(compareBy<LiveGuideEvent> { it.startEpochMs }.thenBy { it.title }).forEach { event ->
++            val lane = lanes.firstOrNull { it.last().endEpochMs <= event.startEpochMs }
++            if (lane != null) lane += event else lanes += mutableListOf(event)
++        }
++        return lanes
++    }
++
++    internal fun isLive(preview: MetaPreview, tuning: LiveGuideTuning): Boolean =
++        tuning.liveMarkers.any { preview.name.contains(it, ignoreCase = true) }
++
++    /** The name without status prefixes/suffixes, e.g. "🔴 LIVE: Real Madrid vs. Osasuna" -> "Real Madrid vs. Osasuna". */
++    fun displayName(name: String, tuning: LiveGuideTuning): String {
++        var out = name.trim()
++        var changed = true
++        while (changed) {
++            changed = false
++            tuning.namePrefixes.firstOrNull { out.startsWith(it, ignoreCase = true) }?.let {
++                out = out.substring(it.length).trimStart(); changed = true
++            }
++            tuning.nameSuffixes.firstOrNull { out.endsWith(it, ignoreCase = true) }?.let {
++                out = out.substring(0, out.length - it.length).trimEnd(); changed = true
++            }
++        }
++        return out.ifEmpty { name.trim() }
++    }
++
++    /** Matches the same game across sources: letters and digits only, "vs."/"vs"/"-"/"@" ignored. */
++    internal fun matchKey(name: String): String =
++        name.lowercase().split(' ', '-', '@', '.', ',', ':', '·')
++            .map { word -> word.filter { it.isLetterOrDigit() } }
++            .filter { it.isNotEmpty() && it != "vs" && it != "v" && it != "at" }
++            .joinToString(" ")
++
++    internal fun sportKey(preview: MetaPreview, tuning: LiveGuideTuning): String? =
++        preview.genres.asSequence().map { it.trim().uppercase().replace(' ', '_') }.filter { it.isNotEmpty() }
++            .map { tuning.sportAliases[it] ?: it }.firstOrNull()
++
++    private fun label(sport: String, tuning: LiveGuideTuning): String =
++        tuning.sportLabels[sport] ?: sport.lowercase().split('_').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
++
++    internal fun parseStart(raw: String?): Long? =
++        raw?.trim()?.takeIf { it.contains('T') }?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
++
++    private fun floorTo(value: Long, step: Long): Long = value - ((value % step) + step) % step
++    private fun ceilTo(value: Long, step: Long): Long = floorTo(value + step - 1, step)
++}
++
++/**
++ * Fetches a guide folder's catalogs (first page each, in parallel, without the unreleased filter:
++ * upcoming games are the point) and builds [LiveGuide]. A failing source counts as empty.
++ */
++object LiveGuideRepository {
++    suspend fun load(
++        folder: CollectionFolder,
++        tuning: LiveGuideTuning = ResultsTuningRepository.snapshot().liveGuide,
++        nowEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
++    ): LiveGuideModel = coroutineScope {
++        val addons = AddonRepository.uiState.value.addons
++        val sources = folder.resolvedSources.mapNotNull { source ->
++            val catalogSource = source.addonCatalogSource() ?: return@mapNotNull null
++            val addon = addons.findCollectionAddon(catalogSource) ?: return@mapNotNull null
++            val label = addons.findCollectionCatalog(catalogSource)?.catalog?.name
++                ?: addons.collectionSourceDisplayName(catalogSource, source.title)
++            async {
++                label to runCatching {
++                    fetchCatalogPage(
++                        manifestUrl = addon.manifestUrl,
++                        type = catalogSource.type,
++                        catalogId = catalogSource.catalogId,
++                        genre = catalogSource.genre,
++                    ).items
++                }.getOrDefault(emptyList())
++            }
++        }.awaitAll()
++        LiveGuide.build(sources, tuning, nowEpochMs)
++    }
++}
++
++/** Swift entry for [LiveGuideRepository.load]: `@Throws` so a failure reaches Swift's completion. */
++object LiveGuideBridge {
++    @Throws(Throwable::class)
++    suspend fun load(folder: CollectionFolder): LiveGuideModel = LiveGuideRepository.load(folder)
++}
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/PeopleHub.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/PeopleHub.kt
+new file mode 100644
+index 0000000..20e722d
+--- /dev/null
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/PeopleHub.kt
+@@ -0,0 +1,215 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.home.MetaPreview
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
++
++/** The two ways a person can be in the People hub. Stored as the folder's TMDB source type. */
++enum class PersonRole(val sourceType: TmdbCollectionSourceType) {
++    DIRECTOR(TmdbCollectionSourceType.DIRECTOR),
++    ACTOR(TmdbCollectionSourceType.PERSON),
++}
++
++/** A person picked from a person page: enough to build their folder. */
++data class PersonPick(
++    val tmdbId: Int,
++    val name: String,
++    val profileImageUrl: String? = null,
++)
++
++/** A Together-tab title and the hub's people who share it (hub order). */
++data class PeopleTogetherTitle(
++    val preview: MetaPreview,
++    val people: List<String>,
++)
++
++/**
++ * The People hub (owner 2026-12-13): ONE collection whose folders are people (round headshot tiles),
++ * each folder holding that person's TMDB `DIRECTOR` and/or `PERSON` (actor) sources, a movie and a TV
++ * one per role. Nothing new is stored: a collection is the hub when every folder is a person folder,
++ * so it syncs through the account as an ordinary collection and other Nuvio clients show it as one.
++ *
++ * Pure rules here; the apps call [addPerson] / [removeRole] and save the result with
++ * [CollectionRepository.setCollections].
++ */
++object PeopleHub {
++
++    private val PERSON_TYPES = setOf(TmdbCollectionSourceType.PERSON.name, TmdbCollectionSourceType.DIRECTOR.name)
++
++    private fun CollectionSource.isPersonSource(): Boolean =
++        isTmdb && tmdbSourceType?.uppercase() in PERSON_TYPES && tmdbId != null
++
++    fun isPersonFolder(folder: CollectionFolder): Boolean =
++        folder.sources.isNotEmpty() && folder.sources.all { it.isPersonSource() }
++
++    fun isPeopleCollection(collection: Collection): Boolean =
++        collection.folders.isNotEmpty() && collection.folders.all(::isPersonFolder)
++
++    /** The hub: the first people collection, in Home order. */
++    fun hub(collections: List<Collection>): Collection? = collections.firstOrNull(::isPeopleCollection)
++
++    fun personId(folder: CollectionFolder): Int? =
++        folder.sources.firstOrNull { it.isPersonSource() }?.tmdbId
++
++    fun roles(folder: CollectionFolder): Set<PersonRole> =
++        PersonRole.entries.filterTo(linkedSetOf()) { role ->
++            folder.sources.any { it.isPersonSource() && it.tmdbSourceType.equals(role.sourceType.name, ignoreCase = true) }
++        }
++
++    /** The hub's folders holding [role] (Directors / Actors tabs), in hub order. */
++    fun folders(collection: Collection, role: PersonRole): List<CollectionFolder> =
++        collection.folders.filter { role in roles(it) }
++
++    fun hasRole(collections: List<Collection>, tmdbId: Int, role: PersonRole): Boolean =
++        hub(collections)?.folders?.any { personId(it) == tmdbId && role in roles(it) } == true
++
++    /**
++     * [collections] with [person] in the hub as [role]. Creates the hub (titled [PeopleTuning.hubTitle],
++     * appended last) when there is none, the person's folder when they have none, and otherwise adds
++     * the role to their folder. Already there: returned unchanged.
++     */
++    fun addPerson(
++        collections: List<Collection>,
++        person: PersonPick,
++        role: PersonRole,
++        tuning: PeopleTuning,
++        newId: () -> String,
++    ): List<Collection> {
++        val existingHub = hub(collections)
++        val hub = existingHub ?: Collection(
++            id = newId(),
++            title = tuning.hubTitle,
++            viewMode = FolderViewMode.TABBED_GRID.name,
++            showAllTab = true,
++        )
++        val index = hub.folders.indexOfFirst { personId(it) == person.tmdbId }
++        val folders = if (index < 0) {
++            hub.folders + CollectionFolder(
++                id = newId(),
++                title = person.name,
++                coverImageUrl = person.profileImageUrl,
++                tileShape = tuning.tileShape,
++                sources = sourcesFor(person, setOf(role)),
++            )
++        } else {
++            val folder = hub.folders[index]
++            val roles = roles(folder)
++            if (role in roles) return collections
++            hub.folders.toMutableList().also {
++                it[index] = folder.copy(sources = sourcesFor(person, roles + role))
++            }
++        }
++        val updated = hub.copy(folders = folders)
++        return if (existingHub == null) collections + updated else collections.map { if (it.id == updated.id) updated else it }
++    }
++
++    /**
++     * [collections] without [person]'s [role]. Their last role removes their folder; the hub's last
++     * folder removes the hub (an empty collection would no longer read as the hub anyway).
++     */
++    fun removeRole(collections: List<Collection>, tmdbId: Int, role: PersonRole): List<Collection> {
++        val hub = hub(collections) ?: return collections
++        val index = hub.folders.indexOfFirst { personId(it) == tmdbId }
++        if (index < 0) return collections
++        val folder = hub.folders[index]
++        val remaining = roles(folder) - role
++        if (remaining.size == roles(folder).size) return collections
++        val person = PersonPick(tmdbId, folder.title, folder.coverImageUrl)
++        val folders = if (remaining.isEmpty()) {
++            hub.folders.filterIndexed { i, _ -> i != index }
++        } else {
++            hub.folders.toMutableList().also { it[index] = folder.copy(sources = sourcesFor(person, remaining)) }
++        }
++        if (folders.isEmpty()) return collections.filterNot { it.id == hub.id }
++        return collections.map { if (it.id == hub.id) hub.copy(folders = folders) else it }
++    }
++
++    /**
++     * A person folder's sources: a movie and a TV source per role, directing first. One role: tabs
++     * read Movies / TV; both: Directed / Starring then the medium.
++     */
++    internal fun sourcesFor(person: PersonPick, roles: Set<PersonRole>): List<CollectionSource> {
++        val ordered = PersonRole.entries.filter { it in roles }
++        return ordered.flatMap { role ->
++            TmdbCollectionMediaType.entries.map { media ->
++                val medium = if (media == TmdbCollectionMediaType.TV) "TV" else "Movies"
++                val verb = if (role == PersonRole.DIRECTOR) "Directed" else "Starring"
++                CollectionSource(
++                    provider = "tmdb",
++                    tmdbSourceType = role.sourceType.name,
++                    title = if (ordered.size > 1) "$verb · $medium" else medium,
++                    tmdbId = person.tmdbId,
++                    mediaType = media.value,
++                    sortBy = TmdbCollectionSort.POPULAR_DESC.value,
++                )
++            }
++        }
++    }
++
++    /**
++     * The Together tab: titles credited to at least [PeopleTuning.togetherMinPeople] of the hub's
++     * people (any role), most shared first, then by TMDB popularity; at most
++     * [PeopleTuning.togetherMaxTitles]. [credits] is each person's name with their titles.
++     */
++    fun together(credits: List<Pair<String, List<MetaPreview>>>, tuning: PeopleTuning): List<PeopleTogetherTitle> {
++        val byTitle = linkedMapOf<String, Pair<MetaPreview, MutableList<String>>>()
++        credits.forEach { (name, titles) ->
++            titles.distinctBy { "${it.type}:${it.id}" }.forEach { preview ->
++                val entry = byTitle.getOrPut("${preview.type}:${preview.id}") { preview to mutableListOf() }
++                if (name !in entry.second) entry.second += name
++            }
++        }
++        return byTitle.values
++            .filter { it.second.size >= tuning.togetherMinPeople }
++            .sortedWith(compareByDescending<Pair<MetaPreview, MutableList<String>>> { it.second.size }
++                .thenByDescending { it.first.popularity ?: 0.0 })
++            .take(tuning.togetherMaxTitles)
++            .map { PeopleTogetherTitle(it.first, it.second.toList()) }
++    }
++
++    /** Fetches every hub person's credits (each source once, in parallel) and builds [together]. */
++    suspend fun loadTogether(
++        collection: Collection,
++        tuning: PeopleTuning = ResultsTuningRepository.snapshot().people,
++        resolve: suspend (CollectionSource) -> List<MetaPreview> = { TmdbCollectionSourceResolver.resolve(it).items },
++    ): List<PeopleTogetherTitle> = coroutineScope {
++        val credits = collection.folders.filter(::isPersonFolder).map { folder ->
++            async {
++                folder.title to folder.sources.flatMap { source -> runCatching { resolve(source) }.getOrDefault(emptyList()) }
++            }
++        }.awaitAll()
++        together(credits, tuning)
++    }
++}
++
++/**
++ * The People hub on the device's collections, for the person pages' Director / Actor chips (TV,
++ * phone): reads and toggles through [CollectionRepository], which persists and syncs.
++ */
++object PeopleHubStore {
++    fun hasRole(tmdbId: Int, role: PersonRole): Boolean =
++        PeopleHub.hasRole(CollectionRepository.collections.value, tmdbId, role)
++
++    /** Adds [person] as [role], or removes that role when they have it. Returns the new state. */
++    fun toggle(person: PersonPick, role: PersonRole): Boolean {
++        var added = false
++        CollectionRepository.mutate { collections ->
++            if (PeopleHub.hasRole(collections, person.tmdbId, role)) {
++                PeopleHub.removeRole(collections, person.tmdbId, role)
++            } else {
++                added = true
++                PeopleHub.addPerson(collections, person, role, ResultsTuningRepository.snapshot().people) {
++                    CollectionRepository.generateId()
++                }
++            }
++        }
++        return added
++    }
++}
++
++/** Swift entry for [PeopleHub.loadTogether]: `@Throws` so a failure reaches Swift's completion. */
++object PeopleHubBridge {
++    @Throws(Throwable::class)
++    suspend fun loadTogether(collection: Collection): List<PeopleTogetherTitle> = PeopleHub.loadTogether(collection)
++}
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
+index 4d59ce0..94b2bb5 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/ResultsTuningSettings.kt
+@@ -62,6 +62,10 @@ data class ResultsTuningSettings(
+     @SerialName("sort_options") val sortOptions: List<ResultsSortOption> = DEFAULT_SORT_OPTIONS,
+     @SerialName("top_shelf") val topShelf: TopShelfTuning = TopShelfTuning(),
+     @SerialName("live_stream") val liveStream: LiveStreamTuning = LiveStreamTuning(),
++    /** The People hub (directors and actors folders): credit cleanup and the Together tab. */
++    @SerialName("people") val people: PeopleTuning = PeopleTuning(),
++    /** Live sports guide (a folder with layout "guide"): timings, sport lanes, name cleanup. */
++    @SerialName("live_guide") val liveGuide: LiveGuideTuning = LiveGuideTuning(),
+ ) {
+     /** A rating source's display name ([ratingSources]), else its id. */
+     fun ratingSourceLabel(id: String): String = ratingSources.firstOrNull { it.id == id }?.label ?: id
+@@ -106,6 +110,8 @@ data class ResultsTuningSettings(
+             customYearMax = if (customYearMin <= customYearMax) customYearMax else defaults.customYearMax,
+             sortOptions = sortOptions.filter { it.id.isNotBlank() }.distinctBy { it.id }.map { it.sanitized() },
+             topShelf = topShelf.sanitized(defaults.topShelf),
++            people = people.sanitized(defaults.people),
++            liveGuide = liveGuide.sanitized(defaults.liveGuide),
+             liveStream = liveStream,
+         )
+     }
+@@ -357,6 +363,102 @@ data class ResultsTextRewrite(
+  * to `top-shelf-settings.json` next to the Continue Watching snapshot in the App Group container
+  * (`TopShelfUpdater`); the extension falls back to the same values when the file is missing.
+  */
++/**
++ * People hub tunables (owner 2026-12-13: one 'People' row with Directors / Actors / Together tabs).
++ * The credit cleanup applies to every actor (TMDB `PERSON`) source; directing credits are kept as is.
++ */
++@Serializable
++data class PeopleTuning(
++    /** TMDB genre ids whose credits an actor folder drops: Talk (10767), News (10763), Reality (10764). */
++    @SerialName("excluded_genre_ids") val excludedGenreIds: List<Int> = listOf(10767, 10763, 10764),
++    /** Character names (case-insensitive, whole words) that mark an appearance as oneself, dropped too. */
++    @SerialName("self_characters") val selfCharacters: List<String> = listOf("Himself", "Herself", "Themselves", "Self"),
++    /** A credit with fewer TMDB votes than this is dropped from an actor folder (0 keeps all). */
++    @SerialName("min_vote_count") val minVoteCount: Int = 0,
++    /** A TV credit with fewer episodes than this is dropped from an actor folder (guest spots). */
++    @SerialName("min_tv_episodes") val minTvEpisodes: Int = 2,
++    /** Together tab: a title shows once at least this many of the hub's people share it. */
++    @SerialName("together_min_people") val togetherMinPeople: Int = 2,
++    /** Together tab: most titles listed. */
++    @SerialName("together_max_titles") val togetherMaxTitles: Int = 100,
++    /** Hub title used when the first person is added and no People row exists yet. */
++    @SerialName("hub_title") val hubTitle: String = "People",
++    /** Folder tile shape for a person (headshot): circle; clients without it fall back to poster. */
++    @SerialName("tile_shape") val tileShape: String = "circle",
++) {
++    internal fun sanitized(defaults: PeopleTuning): PeopleTuning = copy(
++        excludedGenreIds = excludedGenreIds.filter { it > 0 }.distinct(),
++        selfCharacters = selfCharacters.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
++        minVoteCount = minVoteCount.takeIf { it >= 0 } ?: defaults.minVoteCount,
++        minTvEpisodes = minTvEpisodes.takeIf { it >= 0 } ?: defaults.minTvEpisodes,
++        togetherMinPeople = togetherMinPeople.takeIf { it >= 2 } ?: defaults.togetherMinPeople,
++        togetherMaxTitles = togetherMaxTitles.takeIf { it >= 1 } ?: defaults.togetherMaxTitles,
++        hubTitle = hubTitle.trim().ifEmpty { defaults.hubTitle },
++        tileShape = tileShape.trim().lowercase().ifEmpty { defaults.tileShape },
++    )
++}
++
++@Serializable
++data class LiveGuideTuning(
++    /** Width of one guide column (the header shows a time every column). */
++    @SerialName("slot_minutes") val slotMinutes: Int = 30,
++    /** The guide starts this long before now (rounded down to a column) so live games show their start. */
++    @SerialName("window_back_minutes") val windowBackMinutes: Int = 60,
++    /** Games starting more than this far ahead are left out. */
++    @SerialName("window_ahead_hours") val windowAheadHours: Int = 12,
++    /** Expected game length when the sport has no entry in [durationBySport]. */
++    @SerialName("default_duration_minutes") val defaultDurationMinutes: Int = 150,
++    /** Expected game length per sport lane key (add-ons give start times only). */
++    @SerialName("duration_by_sport") val durationBySport: Map<String, Int> = mapOf(
++        "AMERICAN_FOOTBALL" to 210, "BASKETBALL" to 150, "FOOTBALL" to 120, "HOCKEY" to 165, "BASEBALL" to 190,
++        "TENNIS" to 150, "CRICKET" to 420, "GOLF" to 300, "MOTORSPORT" to 150, "MMA" to 240, "RUGBY" to 120,
++        "DARTS" to 180, "COLLEGE" to 180, "OTHER" to 150,
++    ),
++    /** Genre or league names folded into one sport lane key, e.g. NFL games in AMERICAN_FOOTBALL. */
++    @SerialName("sport_aliases") val sportAliases: Map<String, String> = mapOf(
++        "NFL" to "AMERICAN_FOOTBALL", "NCAAF" to "AMERICAN_FOOTBALL", "CFB" to "AMERICAN_FOOTBALL",
++        "NBA" to "BASKETBALL", "WNBA" to "BASKETBALL", "NCAAB" to "BASKETBALL", "CBB" to "BASKETBALL",
++        "NHL" to "HOCKEY", "MLB" to "BASEBALL", "SOCCER" to "FOOTBALL", "MLS" to "FOOTBALL", "EPL" to "FOOTBALL",
++        "UFC" to "MMA", "BOXING" to "MMA", "F1" to "MOTORSPORT", "NASCAR" to "MOTORSPORT", "PGA" to "GOLF",
++    ),
++    /** Lane order top to bottom; lanes not listed follow alphabetically. */
++    @SerialName("sport_order") val sportOrder: List<String> = listOf(
++        "AMERICAN_FOOTBALL", "BASKETBALL", "FOOTBALL", "HOCKEY", "BASEBALL", "TENNIS", "MMA", "MOTORSPORT", "GOLF",
++        "CRICKET", "RUGBY", "DARTS", "COLLEGE", "OTHER",
++    ),
++    /** Lane labels; a lane without one is its key in title case. */
++    @SerialName("sport_labels") val sportLabels: Map<String, String> = mapOf(
++        "AMERICAN_FOOTBALL" to "🏈 Football", "BASKETBALL" to "🏀 Basketball", "FOOTBALL" to "⚽ Soccer",
++        "HOCKEY" to "🏒 Hockey", "BASEBALL" to "⚾ Baseball", "TENNIS" to "🎾 Tennis", "MMA" to "🥊 Fighting",
++        "MOTORSPORT" to "🏎️ Motorsport", "GOLF" to "⛳ Golf", "CRICKET" to "🏏 Cricket", "RUGBY" to "🏉 Rugby",
++        "DARTS" to "🎯 Darts", "COLLEGE" to "🎓 College", "OTHER" to "🏅 Other",
++    ),
++    /** A name containing one of these (case-insensitive) is live now. */
++    @SerialName("live_markers") val liveMarkers: List<String> = listOf("🔴", "LIVE:", "LIVE ·", "LIVE NOW"),
++    /** Removed from the start of a name for display, longest first (status icons and live tags). */
++    @SerialName("name_prefixes") val namePrefixes: List<String> = listOf("🔴 LIVE:", "LIVE ·", "LIVE:", "🔴", "⏱️", "⏱"),
++    /** Removed from the end of a name for display (e.g. " • New"). */
++    @SerialName("name_suffixes") val nameSuffixes: List<String> = listOf("• New", "· New"),
++    /** A live game with no start time is drawn as started this long ago. */
++    @SerialName("untimed_live_started_minutes") val untimedLiveStartedMinutes: Int = 60,
++) {
++    internal fun sanitized(defaults: LiveGuideTuning): LiveGuideTuning = copy(
++        slotMinutes = slotMinutes.takeIf { it in 5..240 } ?: defaults.slotMinutes,
++        windowBackMinutes = windowBackMinutes.takeIf { it in 0..720 } ?: defaults.windowBackMinutes,
++        windowAheadHours = windowAheadHours.takeIf { it in 1..72 } ?: defaults.windowAheadHours,
++        defaultDurationMinutes = defaultDurationMinutes.takeIf { it in 10..1440 } ?: defaults.defaultDurationMinutes,
++        durationBySport = durationBySport.filterValues { it in 10..1440 }.mapKeys { it.key.trim().uppercase() },
++        sportAliases = sportAliases.mapKeys { it.key.trim().uppercase() }.mapValues { it.value.trim().uppercase() }
++            .filter { it.key.isNotEmpty() && it.value.isNotEmpty() },
++        sportOrder = sportOrder.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct(),
++        sportLabels = sportLabels.mapKeys { it.key.trim().uppercase() }.filterValues { it.isNotBlank() },
++        liveMarkers = liveMarkers.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
++        namePrefixes = namePrefixes.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sortedByDescending { it.length },
++        nameSuffixes = nameSuffixes.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sortedByDescending { it.length },
++        untimedLiveStartedMinutes = untimedLiveStartedMinutes.takeIf { it in 0..720 } ?: defaults.untimedLiveStartedMinutes,
++    )
++}
++
+ @Serializable
+ data class TopShelfTuning(
+     /** Carousel length: Continue Watching first, trending fills the rest. */
+diff --git a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/TmdbCollectionSourceResolver.kt b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/TmdbCollectionSourceResolver.kt
+index bfabfe1..4dab77e 100644
+--- a/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/TmdbCollectionSourceResolver.kt
++++ b/shared/src/commonMain/kotlin/com/nuvio/app/features/collection/TmdbCollectionSourceResolver.kt
+@@ -247,7 +247,12 @@ object TmdbCollectionSourceResolver {
+             TmdbCollectionSourceType.DIRECTOR -> body.crew.orEmpty()
+                 .filter { it.job.equals("Director", ignoreCase = true) }
+                 .mapNotNull { it.toPreview(mediaType) }
+-            else -> body.cast.orEmpty().mapNotNull { it.toPreview(mediaType) }
++            else -> {
++                val people = ResultsTuningRepository.snapshot().people
++                body.cast.orEmpty()
++                    .filter { keepsActorCredit(it.genreIds, it.character, it.voteCount, it.mediaType, it.episodeCount, people) }
++                    .mapNotNull { it.toPreview(mediaType) }
++            }
+         }
+             .distinctBy { "${it.type}:${it.id}" }
+             .sortedFor(source.sortBy)
+@@ -644,6 +649,9 @@ private data class TmdbPersonCreditsResponse(
+ private data class TmdbPersonCreditCast(
+     val id: Int,
+     @SerialName("media_type") val mediaType: String? = null,
++    val character: String? = null,
++    @SerialName("genre_ids") val genreIds: List<Int>? = null,
++    @SerialName("episode_count") val episodeCount: Int? = null,
+     val title: String? = null,
+     val name: String? = null,
+     @SerialName("original_title") val originalTitle: String? = null,
+@@ -707,3 +715,35 @@ private data class TmdbCollectionPart(
+     @SerialName("vote_count") val voteCount: Int? = null,
+     val popularity: Double? = null,
+ )
++
++/**
++ * Whether an actor (TMDB `PERSON`) credit belongs in their folder: talk, news and reality shows,
++ * appearances as oneself, guest spots under [PeopleTuning.minTvEpisodes] and credits under
++ * [PeopleTuning.minVoteCount] are dropped (owner 2026-12-13: an actor folder is their roles).
++ * A credit missing a field is judged on the fields it has.
++ */
++internal fun keepsActorCredit(
++    genreIds: List<Int>?,
++    character: String?,
++    voteCount: Int?,
++    mediaType: String?,
++    episodeCount: Int?,
++    tuning: PeopleTuning,
++): Boolean {
++    if (genreIds.orEmpty().any { it in tuning.excludedGenreIds }) return false
++    val words = character.orEmpty().splitOnNonLetters().filter { it.isNotEmpty() }.map { it.lowercase() }
++    if (tuning.selfCharacters.any { it.lowercase() in words }) return false
++    if (tuning.minVoteCount > 0 && (voteCount ?: 0) < tuning.minVoteCount) return false
++    if (mediaType.equals("tv", ignoreCase = true) && episodeCount != null && episodeCount < tuning.minTvEpisodes) return false
++    return true
++}
++
++private fun String.splitOnNonLetters(): List<String> {
++    val words = mutableListOf<String>()
++    val current = StringBuilder()
++    for (char in this) {
++        if (char.isLetter()) current.append(char) else if (current.isNotEmpty()) { words += current.toString(); current.clear() }
++    }
++    if (current.isNotEmpty()) words += current.toString()
++    return words
++}
+diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/LiveGuideTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/LiveGuideTest.kt
+new file mode 100644
+index 0000000..eadc976
+--- /dev/null
++++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/LiveGuideTest.kt
+@@ -0,0 +1,80 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.home.MetaPreview
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertTrue
++import kotlin.time.Instant
++
++class LiveGuideTest {
++    private val tuning = LiveGuideTuning()
++    private val now = Instant.parse("2026-12-13T21:40:00Z").toEpochMilliseconds()
++    private fun ms(iso: String) = Instant.parse(iso).toEpochMilliseconds()
++
++    private fun item(name: String, genre: String, released: String? = null, id: String = name) =
++        MetaPreview(id = id, type = "tv", name = name, genres = listOf(genre), rawReleaseDate = released)
++
++    @Test
++    fun cleansNamesAndMatchesAcrossSources() {
++        assertEquals("Real Madrid vs. Osasuna", LiveGuide.displayName("🔴 LIVE: Real Madrid vs. Osasuna", tuning))
++        assertEquals("Race to Abu Dhabi: Sail Grand Prix", LiveGuide.displayName("⏱️ Race to Abu Dhabi: Sail Grand Prix • New", tuning))
++        assertEquals("NFL Redzone", LiveGuide.displayName("LIVE · NFL Redzone", tuning))
++        assertEquals(
++            LiveGuide.matchKey("Kansas City Chiefs vs Cincinnati Bengals"),
++            LiveGuide.matchKey("Kansas City Chiefs - Cincinnati Bengals"),
++        )
++    }
++
++    @Test
++    fun buildsSportRowsWithMergedListingsAndLanes() {
++        val model = LiveGuide.build(
++            listOf(
++                "StreamEast" to listOf(
++                    item("LIVE · Kansas City Chiefs vs Cincinnati Bengals", "NFL", id = "se:kc"),
++                    item("LIVE · Boston Celtics vs Brooklyn Nets", "NBA", id = "se:bos"),
++                ),
++                "Upcoming" to listOf(
++                    item("⏱️ Kansas City Chiefs vs Cincinnati Bengals", "AMERICAN_FOOTBALL", "2026-12-13T21:25:00.000Z", "nv:kc"),
++                    item("⏱️ Los Angeles Rams vs San Francisco 49ers", "AMERICAN_FOOTBALL", "2026-12-13T21:25:00.000Z", "nv:lar"),
++                    item("⏱️ Race to Abu Dhabi: Sail Grand Prix • New", "OTHER", "2026-12-13T22:00:00.000Z"),
++                    item("⏱️ Far future game", "OTHER", "2026-12-15T22:00:00.000Z"),
++                    item("⏱️ Finished game", "BASKETBALL", "2026-12-13T12:00:00.000Z"),
++                ),
++            ),
++            tuning,
++            now,
++        )
++        assertEquals(listOf("AMERICAN_FOOTBALL", "BASKETBALL", "OTHER"), model.rows.map { it.sportKey })
++        val football = model.rows.first()
++        assertEquals(2, football.lanes.size, "two overlapping NFL games take two lanes")
++        val kc = football.lanes.flatten().first { it.title.startsWith("Kansas") }
++        assertEquals(listOf("se:kc", "nv:kc"), kc.listings.map { it.preview.id })
++        assertTrue(kc.isLive)
++        assertEquals(ms("2026-12-13T21:25:00Z"), kc.startEpochMs, "the timed listing gives the start")
++        assertEquals(ms("2026-12-13T21:25:00Z") + 210 * 60_000L, kc.endEpochMs)
++        val celtics = model.rows[1].lanes.single().single()
++        assertTrue(celtics.startEstimated && celtics.isLive)
++        assertFalse(model.rows.flatMap { r -> r.lanes.flatten() }.any { it.title == "Far future game" || it.title == "Finished game" })
++        assertEquals(ms("2026-12-13T20:30:00Z"), model.windowStartEpochMs, "window starts an hour back, on a column")
++        assertEquals(0L, (model.windowEndEpochMs - model.windowStartEpochMs) % (30 * 60_000L))
++    }
++
++    @Test
++    fun lanePackingReusesALaneAfterAGameEnds() {
++        fun e(start: Int, end: Int) = LiveGuideEvent("$start", "$start", start.toLong(), end.toLong(), false, false, emptyList())
++        val lanes = LiveGuide.lanes(listOf(e(0, 10), e(5, 15), e(10, 20)))
++        assertEquals(listOf(listOf("0", "10"), listOf("5")), lanes.map { lane -> lane.map { it.key } })
++    }
++
++    @Test
++    fun tuningSanitizeKeepsDefaultsForBadValues() {
++        val bad = LiveGuideTuning(slotMinutes = 0, windowAheadHours = 500, durationBySport = mapOf(" nfl " to 5, "golf" to 300))
++        val clean = bad.sanitized(LiveGuideTuning())
++        assertEquals(30, clean.slotMinutes)
++        assertEquals(12, clean.windowAheadHours)
++        assertEquals(mapOf("GOLF" to 300), clean.durationBySport)
++        assertTrue(CollectionFolder(id = "f", title = "t", layout = " Guide ").isGuide)
++        assertFalse(CollectionFolder(id = "f", title = "t").isGuide)
++    }
++}
+diff --git a/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/PeopleHubTest.kt b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/PeopleHubTest.kt
+new file mode 100644
+index 0000000..7c13586
+--- /dev/null
++++ b/shared/src/commonTest/kotlin/com/nuvio/app/features/collection/PeopleHubTest.kt
+@@ -0,0 +1,121 @@
++package com.nuvio.app.features.collection
++
++import com.nuvio.app.features.home.MetaPreview
++import kotlinx.coroutines.test.runTest
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertNull
++import kotlin.test.assertSame
++import kotlin.test.assertTrue
++
++class PeopleHubTest {
++    private val tuning = PeopleTuning()
++    private var seq = 0
++    private val ids: () -> String = { "id${++seq}" }
++    private val nolan = PersonPick(525, "Christopher Nolan", "https://img/nolan.jpg")
++    private val murphy = PersonPick(2037, "Cillian Murphy")
++    private val other = Collection(id = "c0", title = "Studios", folders = listOf(
++        CollectionFolder(id = "f0", title = "A24", sources = listOf(CollectionSource(provider = "tmdb", tmdbSourceType = "COMPANY", tmdbId = 41077))),
++    ))
++
++    @Test
++    fun firstPersonCreatesTheHubAfterOtherRows() {
++        val result = PeopleHub.addPerson(listOf(other), nolan, PersonRole.DIRECTOR, tuning, ids)
++        assertEquals(2, result.size)
++        val hub = PeopleHub.hub(result)!!
++        assertEquals("People", hub.title)
++        assertEquals(hub, result.last())
++        val folder = hub.folders.single()
++        assertEquals("Christopher Nolan", folder.title)
++        assertEquals("circle", folder.tileShape)
++        assertEquals("https://img/nolan.jpg", folder.coverImageUrl)
++        assertEquals(listOf("Movies", "TV"), folder.sources.map { it.title })
++        assertEquals(setOf(PersonRole.DIRECTOR), PeopleHub.roles(folder))
++        assertFalse(PeopleHub.isPeopleCollection(other))
++    }
++
++    @Test
++    fun secondRoleMergesIntoOneFolder() {
++        val one = PeopleHub.addPerson(emptyList(), nolan, PersonRole.DIRECTOR, tuning, ids)
++        val two = PeopleHub.addPerson(one, nolan, PersonRole.ACTOR, tuning, ids)
++        val folder = PeopleHub.hub(two)!!.folders.single()
++        assertEquals(setOf(PersonRole.DIRECTOR, PersonRole.ACTOR), PeopleHub.roles(folder))
++        assertEquals(listOf("Directed · Movies", "Directed · TV", "Starring · Movies", "Starring · TV"), folder.sources.map { it.title })
++        assertSame(two, PeopleHub.addPerson(two, nolan, PersonRole.ACTOR, tuning, ids))
++        assertTrue(PeopleHub.hasRole(two, 525, PersonRole.ACTOR))
++    }
++
++    @Test
++    fun removingRolesShrinksThenDropsFolderAndHub() {
++        var c = PeopleHub.addPerson(listOf(other), nolan, PersonRole.DIRECTOR, tuning, ids)
++        c = PeopleHub.addPerson(c, nolan, PersonRole.ACTOR, tuning, ids)
++        c = PeopleHub.removeRole(c, 525, PersonRole.ACTOR)
++        assertEquals(setOf(PersonRole.DIRECTOR), PeopleHub.roles(PeopleHub.hub(c)!!.folders.single()))
++        c = PeopleHub.removeRole(c, 525, PersonRole.DIRECTOR)
++        assertNull(PeopleHub.hub(c))
++        assertEquals(listOf(other), c)
++    }
++
++    @Test
++    fun foldersByRoleFeedTheTabs() {
++        var c = PeopleHub.addPerson(emptyList(), nolan, PersonRole.DIRECTOR, tuning, ids)
++        c = PeopleHub.addPerson(c, murphy, PersonRole.ACTOR, tuning, ids)
++        val hub = PeopleHub.hub(c)!!
++        assertEquals(listOf("Christopher Nolan"), PeopleHub.folders(hub, PersonRole.DIRECTOR).map { it.title })
++        assertEquals(listOf("Cillian Murphy"), PeopleHub.folders(hub, PersonRole.ACTOR).map { it.title })
++    }
++
++    private fun title(id: String, pop: Double) = MetaPreview(id = id, type = "movie", name = id, popularity = pop)
++
++    @Test
++    fun togetherKeepsSharedTitlesMostSharedFirst() {
++        val credits = listOf(
++            "Nolan" to listOf(title("oppenheimer", 50.0), title("dunkirk", 30.0), title("tenet", 40.0)),
++            "Murphy" to listOf(title("oppenheimer", 50.0), title("dunkirk", 30.0), title("peaky", 99.0)),
++            "Pugh" to listOf(title("oppenheimer", 50.0)),
++        )
++        val result = PeopleHub.together(credits, tuning)
++        assertEquals(listOf("oppenheimer", "dunkirk"), result.map { it.preview.id })
++        assertEquals(listOf("Nolan", "Murphy", "Pugh"), result.first().people)
++        assertEquals(1, PeopleHub.together(credits, tuning.copy(togetherMaxTitles = 1)).size)
++    }
++
++    @Test
++    fun loadTogetherSurvivesAFailingSource() = runTest {
++        var c = PeopleHub.addPerson(emptyList(), nolan, PersonRole.DIRECTOR, tuning, ids)
++        c = PeopleHub.addPerson(c, murphy, PersonRole.ACTOR, tuning, ids)
++        val result = PeopleHub.loadTogether(PeopleHub.hub(c)!!, tuning) { source ->
++            when {
++                source.mediaType == "tv" && source.tmdbId == 525 -> error("boom")
++                source.mediaType == "tv" -> emptyList()
++                else -> listOf(title("oppenheimer", 1.0), title("only-${source.tmdbId}", 1.0))
++            }
++        }
++        assertEquals(listOf("oppenheimer"), result.map { it.preview.id })
++    }
++
++    @Test
++    fun actorCreditCleanup() {
++        assertFalse(keepsActorCredit(listOf(10767), "Guest", 50, "tv", 10, tuning))
++        assertFalse(keepsActorCredit(null, "Himself", 900, "movie", null, tuning))
++        assertFalse(keepsActorCredit(null, "Self - Host", 900, "movie", null, tuning))
++        assertFalse(keepsActorCredit(null, "Herself (archive footage)", 900, "movie", null, tuning))
++        assertTrue(keepsActorCredit(null, "Selfridge", 900, "movie", null, tuning))
++        assertFalse(keepsActorCredit(listOf(18), "Doctor", 20, "tv", 1, tuning))
++        assertTrue(keepsActorCredit(listOf(18), "Tommy Shelby", 20, "tv", 36, tuning))
++        assertTrue(keepsActorCredit(listOf(18), "J. Robert Oppenheimer", null, "movie", null, tuning))
++        assertFalse(keepsActorCredit(null, "Extra", 3, "movie", null, tuning.copy(minVoteCount = 10)))
++    }
++
++    @Test
++    fun peopleTuningSanitizes() {
++        val bad = ResultsTuningSettings(people = PeopleTuning(togetherMinPeople = 1, togetherMaxTitles = 0, hubTitle = " ", tileShape = " Circle ", minTvEpisodes = -1))
++        val people = bad.sanitized().people
++        assertEquals(2, people.togetherMinPeople)
++        assertEquals(100, people.togetherMaxTitles)
++        assertEquals("People", people.hubTitle)
++        assertEquals("circle", people.tileShape)
++        assertEquals(2, people.minTvEpisodes)
++    }
++}
