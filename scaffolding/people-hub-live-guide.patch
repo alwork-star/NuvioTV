@@ -1478,6 +1478,45 @@ index 2f13b18..5730b2f 100644
      /// Header + biography as ONE focusable — but non-interactive — region.
      ///
      /// BUG-34: the credit posters used to be this page's only focusable views, so the instant the
+diff --git a/iosApp/NuvioTVTests/FolderHeroDescriptionTests.swift b/iosApp/NuvioTVTests/FolderHeroDescriptionTests.swift
+index 0a5a14e..1cab2e8 100644
+--- a/iosApp/NuvioTVTests/FolderHeroDescriptionTests.swift
++++ b/iosApp/NuvioTVTests/FolderHeroDescriptionTests.swift
+@@ -15,7 +15,7 @@ final class FolderHeroDescriptionTests: XCTestCase {
+         return CollectionFolder(id: "f1", title: " Test Folder ", coverImageUrl: nil, focusGifUrl: nil,
+                                 focusGifEnabled: true, mobileFocusGifEnabled: true, coverEmoji: nil,
+                                 tileShape: "poster", hideTitle: false, sources: list, catalogSources: [],
+-                                heroBackdropUrl: "https://example.com/b.jpg", heroVideoUrl: nil, titleLogoUrl: logo)
++                                heroBackdropUrl: "https://example.com/b.jpg", heroVideoUrl: nil, titleLogoUrl: logo, layout: "grid")
+     }
+ 
+     private func collection(_ folder: CollectionFolder) -> NuvioCollection {
+diff --git a/iosApp/NuvioTVTests/FolderLabelLiftTests.swift b/iosApp/NuvioTVTests/FolderLabelLiftTests.swift
+index 0954e55..72e3cb2 100644
+--- a/iosApp/NuvioTVTests/FolderLabelLiftTests.swift
++++ b/iosApp/NuvioTVTests/FolderLabelLiftTests.swift
+@@ -103,7 +103,7 @@ final class FolderLabelLiftTests: XCTestCase {
+         CollectionFolder(id: "f", title: "Folder", coverImageUrl: nil, focusGifUrl: nil,
+                          focusGifEnabled: true, mobileFocusGifEnabled: true, coverEmoji: nil,
+                          tileShape: shape, hideTitle: false, sources: [], catalogSources: [],
+-                         heroBackdropUrl: nil, heroVideoUrl: nil, titleLogoUrl: nil)
++                         heroBackdropUrl: nil, heroVideoUrl: nil, titleLogoUrl: nil, layout: "grid")
+     }
+ 
+     /// Small / Medium / Large poster widths (poster height = width x 1.5: 274.5 / 330 / 403.3).
+diff --git a/iosApp/NuvioTVTests/HeadingDetailsSettingTests.swift b/iosApp/NuvioTVTests/HeadingDetailsSettingTests.swift
+index a1651de..7dd2a01 100644
+--- a/iosApp/NuvioTVTests/HeadingDetailsSettingTests.swift
++++ b/iosApp/NuvioTVTests/HeadingDetailsSettingTests.swift
+@@ -19,7 +19,7 @@ final class HeadingDetailsSettingTests: XCTestCase {
+         CollectionFolder(id: "f1", title: " Aventure ", coverImageUrl: nil, focusGifUrl: nil,
+                          focusGifEnabled: true, mobileFocusGifEnabled: true, coverEmoji: nil,
+                          tileShape: "poster", hideTitle: false, sources: [], catalogSources: [],
+-                         heroBackdropUrl: backdrop, heroVideoUrl: nil, titleLogoUrl: nil)
++                         heroBackdropUrl: backdrop, heroVideoUrl: nil, titleLogoUrl: nil, layout: "grid")
+     }
+ 
+     private func collection(_ folder: CollectionFolder) -> NuvioCollection {
 diff --git a/iosApp/NuvioTVUITests/LiveGuideUITests.swift b/iosApp/NuvioTVUITests/LiveGuideUITests.swift
 new file mode 100644
 index 0000000..4e6552a
