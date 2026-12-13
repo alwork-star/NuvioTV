@@ -1519,10 +1519,10 @@ index a1651de..7dd2a01 100644
      private func collection(_ folder: CollectionFolder) -> NuvioCollection {
 diff --git a/iosApp/NuvioTVUITests/LiveGuideUITests.swift b/iosApp/NuvioTVUITests/LiveGuideUITests.swift
 new file mode 100644
-index 0000000..4e6552a
+index 0000000..a2f8da1
 --- /dev/null
 +++ b/iosApp/NuvioTVUITests/LiveGuideUITests.swift
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,303 @@
 +import XCTest
 +
 +/// The live sports guide (owner 2026-12-13, "classic TV grid"), driven with the remote: a folder with
@@ -1532,7 +1532,8 @@ index 0000000..4e6552a
 +///
 +/// Data is a local stub add-on (two catalogs, Live and Upcoming) whose games are timed around the
 +/// test's own now, so the screenshots never depend on what is really on. It comes in through the
-+/// DEBUG `-debug.addonManifestUrls` knob; the folder through `-debug.collectionsSeedJsonB64`. Runs on
++/// DEBUG `-debug.addonManifestUrls` knob; the folder through `-debug.collectionsSeedJsonB64` (with a
++/// backdrop: Home reports a focused folder to the hero probe only when it has a backdrop or logo). Runs on
 +/// a FRESH simulator as a guest (own onboarding, `ResultsRefinementFocusUITests`' recipe).
 +///
 +/// Helpers are this file's own (the harness's duplication rule).
@@ -1586,7 +1587,7 @@ index 0000000..4e6552a
 +            "{\"provider\":\"addon\",\"addonId\":\"zz.live.guide\",\"type\":\"tv\",\"catalogId\":\"\(cat)\"}"
 +        }
 +        return """
-+        [{"id":"zz-guide-collection","title":"ZZ Guide Row","pinToTop":true,"showAllTab":true,"folders":[{"id":"zz-guide-folder","title":"\(folderTitle)","hideTitle":false,"tileShape":"LANDSCAPE","layout":"guide","sources":[\(src("zzlive")),\(src("zzupcoming"))]}]}]
++        [{"id":"zz-guide-collection","title":"ZZ Guide Row","pinToTop":true,"showAllTab":true,"folders":[{"id":"zz-guide-folder","title":"\(folderTitle)","hideTitle":false,"tileShape":"LANDSCAPE","heroBackdropUrl":"https://images.metahub.space/background/medium/tt0111161/img","layout":"guide","sources":[\(src("zzlive")),\(src("zzupcoming"))]}]}]
 +        """
 +    }
 +
