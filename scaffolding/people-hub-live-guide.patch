@@ -907,10 +907,10 @@ index f61b193..6243a0b 100644
                  guard let pick = homePostPlayPending else { return }
 diff --git a/iosApp/NuvioTV/Screens/LiveGuideView.swift b/iosApp/NuvioTV/Screens/LiveGuideView.swift
 new file mode 100644
-index 0000000..6a372d4
+index 0000000..be0714b
 --- /dev/null
 +++ b/iosApp/NuvioTV/Screens/LiveGuideView.swift
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,330 @@
 +import SwiftUI
 +import Combine
 +import SharedCore
@@ -989,6 +989,9 @@ index 0000000..6a372d4
 +    @StateObject private var model: LiveGuideViewModel
 +    @FocusState private var focusedKey: String?
 +    @State private var didInitialFocus = false
++    /// The time grid's horizontal content offset: a game wider than the screen keeps its title at
++    /// the visible left edge (a cable guide's sticky title).
++    @State private var gridScrollX: CGFloat = 0
 +
 +    init(route: FolderRoute) {
 +        self.route = route
@@ -1056,7 +1059,8 @@ index 0000000..6a372d4
 +            HStack(alignment: .top, spacing: 0) {
 +                // Sport labels: outside the horizontal scroll, so they stay put while time scrolls.
 +                VStack(alignment: .leading, spacing: LiveGuideLayout.rowGap) {
-+                    Color.clear.frame(height: LiveGuideLayout.headerHeight)
++                    // Fixed width: a bare Color.clear is greedy and pushed the grid off to the right.
++                    Color.clear.frame(width: LiveGuideLayout.labelColumnWidth, height: LiveGuideLayout.headerHeight)
 +                    ForEach(guide.rows, id: \.sportKey) { row in
 +                        Text(row.label)
 +                            .font(Theme.Font.sectionTitle)
@@ -1091,6 +1095,7 @@ index 0000000..6a372d4
 +                    // Clipped (unlike most rows): games scrolled left must not draw over the sport
 +                    // labels, which sit outside this scroll view.
 +                    .scrollClipDisabled(false)
++                    .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, x in gridScrollX = x }
 +                    .onAppear {
 +                        proxy.scrollTo(nowSlot, anchor: .leading)
 +                        focusFirst(guide)
@@ -1121,8 +1126,11 @@ index 0000000..6a372d4
 +            ForEach(lane, id: \.key) { event in
 +                let start = max(x(event.startEpochMs, guide), 0)
 +                let width = max(x(event.endEpochMs, guide) - start - LiveGuideLayout.blockGap, LiveGuideLayout.minBlockWidth)
++                // Visible left edge in block coordinates (the content is inset by focusRoom), kept
++                // so at least minBlockWidth of text room remains inside the block.
++                let titleInset = min(max(gridScrollX - LiveGuideLayout.focusRoom - start, 0), max(width - LiveGuideLayout.minBlockWidth, 0))
 +                NavigationLink(value: TitleRoute(preview: event.preview)) {
-+                    LiveGuideBlock(event: event)
++                    LiveGuideBlock(event: event, titleInset: titleInset)
 +                        .frame(width: width, height: LiveGuideLayout.laneHeight)
 +                }
 +                .buttonStyle(LiveGuideBlockStyle())
@@ -1172,6 +1180,8 @@ index 0000000..6a372d4
 +/// A game block: title, then "Live" or the start time, and the sources when more than one lists it.
 +private struct LiveGuideBlock: View {
 +    let event: LiveGuideEvent
++    /// Extra leading inset so the title sits at the visible left edge of a partly scrolled-off block.
++    var titleInset: CGFloat = 0
 +    @Environment(\.isFocused) private var isFocused
 +
 +    var body: some View {
@@ -1197,6 +1207,7 @@ index 0000000..6a372d4
 +        }
 +        .foregroundStyle(isFocused ? Color.black : Theme.Palette.textPrimary)
 +        .padding(.horizontal, Theme.Spacing.md)
++        .padding(.leading, titleInset)
 +        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
 +        .background(
 +            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
