@@ -907,10 +907,10 @@ index f61b193..6243a0b 100644
                  guard let pick = homePostPlayPending else { return }
 diff --git a/iosApp/NuvioTV/Screens/LiveGuideView.swift b/iosApp/NuvioTV/Screens/LiveGuideView.swift
 new file mode 100644
-index 0000000..be0714b
+index 0000000..7c871b4
 --- /dev/null
 +++ b/iosApp/NuvioTV/Screens/LiveGuideView.swift
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,336 @@
 +import SwiftUI
 +import Combine
 +import SharedCore
@@ -981,6 +981,8 @@ index 0000000..be0714b
 +    static let nowMarkerSize: CGFloat = 16
 +    /// Padding inside the clipped grid so a focused block's 4% lift and shadow are not cut off.
 +    static let focusRoom: CGFloat = 24
++    static let focusScale: CGFloat = 1.04
++    static let pressScale: CGFloat = 0.97
 +    static let refreshSeconds: TimeInterval = 60
 +}
 +
@@ -1128,7 +1130,11 @@ index 0000000..be0714b
 +                let width = max(x(event.endEpochMs, guide) - start - LiveGuideLayout.blockGap, LiveGuideLayout.minBlockWidth)
 +                // Visible left edge in block coordinates (the content is inset by focusRoom), kept
 +                // so at least minBlockWidth of text room remains inside the block.
-+                let titleInset = min(max(gridScrollX - LiveGuideLayout.focusRoom - start, 0), max(width - LiveGuideLayout.minBlockWidth, 0))
++                // The focused lift scales about the block's centre, which moves its text left by up to
++                // (scale-1)/2 of a wide block, so solve for the inset that still clears the edge scaled.
++                let visibleLeft = gridScrollX - LiveGuideLayout.focusRoom - start
++                let scaledClear = width / 2 + (visibleLeft - width / 2) / LiveGuideLayout.focusScale
++                let titleInset = min(max(scaledClear, 0), max(width - LiveGuideLayout.minBlockWidth, 0))
 +                NavigationLink(value: TitleRoute(preview: event.preview)) {
 +                    LiveGuideBlock(event: event, titleInset: titleInset)
 +                        .frame(width: width, height: LiveGuideLayout.laneHeight)
@@ -1236,7 +1242,7 @@ index 0000000..be0714b
 +
 +    var body: some View {
 +        configuration.label
-+            .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? 1.04 : 1))
++            .scaleEffect(configuration.isPressed ? LiveGuideLayout.pressScale : (isFocused ? LiveGuideLayout.focusScale : 1))
 +            .shadow(color: .black.opacity(isFocused ? 0.5 : 0), radius: 16, y: 8)
 +            .animation(.easeOut(duration: 0.15), value: isFocused)
 +    }
